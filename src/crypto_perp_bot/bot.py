@@ -843,13 +843,19 @@ class PerpBot:
                 strategy_name,
                 leverage=float(fixed_leverage),
                 taker_fee=self.settings.taker_fee,
+                maker_fee=self.settings.maker_fee,
             )
         strat_name = getattr(self.strategy, "name", "unknown")
+        is_pair = strat_name == "btc_eth_log_spread_mr"
         if hybrid_add is None:
-            hybrid_add = strat_name != "funding_extreme_fade"
+            hybrid_add = strat_name not in ("funding_extreme_fade", "btc_eth_log_spread_mr")
         hybrid_add = bool(hybrid_add)
         if hasattr(self.strategy, "allow_hybrid_add"):
             self.strategy.allow_hybrid_add = hybrid_add
+        if is_pair:
+            # Pair = 2 legs, counts as one logical position; allow both symbols open
+            max_positions = max(int(max_positions), 2)
+            hybrid_add = False
         self.kill.halted = False
         self.kill.halt_reason = ""
         # Fixed 3× — staged unlocks OFF
@@ -861,7 +867,12 @@ class PerpBot:
         histories = load_universe_history(
             symbols, days=days, cache_dir=cache_dir, prefer=prefer
         )
-        feed = RealHistoricalFeed(histories, symbols=symbols, lookback_5m=300, warmup=300)
+        # Pair MR: z needs 288; corr (30d) pulled on demand once/day — keep
+        # feed lookback modest so bar_context stays cheap if used.
+        lb = 400 if is_pair else 300
+        feed = RealHistoricalFeed(
+            histories, symbols=symbols, lookback_5m=lb, warmup=lb
+        )
         self.feed = feed
 
         closed_start = self.store.closed_trade_count()
@@ -870,6 +881,7 @@ class PerpBot:
         run_pnls: list[float] = []
         run_fees: list[float] = []
         run_trades: list[dict[str, Any]] = []
+        pair_rounds = [0]  # mutable int box for pair strategy
         funding_paid = 0.0
         bars_run = 0
         prev_clock = feed.clock
@@ -878,10 +890,10 @@ class PerpBot:
         # Walk until end of timeline (advance one bar per loop after processing current)
         # Start: feed.idx already at lookback-1; process that bar then advance.
         while feed.idx < len(feed.timeline):
-            if self.kill.halted:
-                break
-
             clock = feed.clock
+            # Daily kill halts NEW risk for the rest of the session-day; day-roll
+            # below resets so the 90d harness can continue (live would stay flat).
+            skip_trading = bool(self.kill.halted)
             # Apply funding stamps crossed since previous clock on open notionals
             for sym, pos in list(self.matcher.positions.items()):
                 events = feed.funding_events_between(sym, prev_clock, clock)
@@ -901,140 +913,341 @@ class PerpBot:
             ]
 
             tallies = {"opened": 0, "closed": 0, "added": 0, "rejected": 0}
-            # Manage open first (always), then maybe open if flat
-            open_syms = list(self.matcher.positions.keys())
-            ordered = list(dict.fromkeys(open_syms + universe))
 
-            for sym in ordered:
-                ctx = feed.bar_context(sym)
-                book = ctx["book"]
-                candle = ctx["candles_5m"][-1] if ctx["candles_5m"] else None
-                pos = self.matcher.positions.get(sym)
-                intents = self.strategy.on_bar(
-                    sym,
-                    ctx["candles_5m"],
-                    book,
-                    open_interest=ctx["open_interest"],
-                    oi_prev=ctx["oi_prev"],
-                    oi_change_pct=ctx["oi_change_pct"],
-                    candles_15m=ctx["candles_15m"],
-                    candles_1d=ctx["candles_1d"],
-                    price_change_1h=ctx["price_change_1h"],
-                    position=pos,
+            if skip_trading:
+                pass  # flat + halted for remainder of day
+            elif is_pair and set(symbols) >= {"BTCUSDT", "ETHUSDT"}:
+                # ---- Pair path: one decision per bar, both legs ----
+                # Avoid bar_context (heavy TF resample). Snapshot + sliced history.
+                fr_b = feed.funding_rate_at("BTCUSDT")
+                fr_e = feed.funding_rate_at("ETHUSDT")
+                book_btc = feed.snapshot("BTCUSDT", funding_rate=fr_b)
+                book_eth = feed.snapshot("ETHUSDT", funding_rate=fr_e)
+                # Strategy asks for corr history only when UTC day rolls.
+                need_corr = True
+                pair_state = getattr(self.strategy, "_pair", None)
+                if isinstance(pair_state, dict):
+                    day = feed.clock.date()
+                    need_corr = pair_state.get("last_corr_day") != day
+                n_hist = 9000 if need_corr else 400
+                c_btc = feed._history_to("BTCUSDT", feed.idx, n_hist)
+                c_eth = feed._history_to("ETHUSDT", feed.idx, n_hist)
+                if c_btc:
+                    last = c_btc[-1].close
+                    half = book_btc.mid * (book_btc.spread_bps / 10_000.0) / 2.0 if book_btc.mid else 0.0
+                    book_btc = type(book_btc)(
+                        symbol=book_btc.symbol,
+                        bid=last - half,
+                        ask=last + half,
+                        bid_depth_10bps_usd=book_btc.bid_depth_10bps_usd,
+                        ask_depth_10bps_usd=book_btc.ask_depth_10bps_usd,
+                        volume_24h_usd=book_btc.volume_24h_usd,
+                        funding_rate=fr_b,
+                        ts=book_btc.ts,
+                    )
+                if c_eth:
+                    last = c_eth[-1].close
+                    half = book_eth.mid * (book_eth.spread_bps / 10_000.0) / 2.0 if book_eth.mid else 0.0
+                    book_eth = type(book_eth)(
+                        symbol=book_eth.symbol,
+                        bid=last - half,
+                        ask=last + half,
+                        bid_depth_10bps_usd=book_eth.bid_depth_10bps_usd,
+                        ask_depth_10bps_usd=book_eth.ask_depth_10bps_usd,
+                        volume_24h_usd=book_eth.volume_24h_usd,
+                        funding_rate=fr_e,
+                        ts=book_eth.ts,
+                    )
+                ctx_b = {
+                    "book": book_btc,
+                    "bar": c_btc[-1] if c_btc else None,
+                    "prev_close": c_btc[-2].close if len(c_btc) >= 2 else None,
+                }
+                ctx_e = {
+                    "book": book_eth,
+                    "bar": c_eth[-1] if c_eth else None,
+                    "prev_close": c_eth[-2].close if len(c_eth) >= 2 else None,
+                }
+                intents = self.strategy.on_pair_bar(
+                    candles_btc=c_btc,
+                    candles_eth=c_eth,
+                    book_btc=book_btc,
+                    book_eth=book_eth,
+                    pos_btc=self.matcher.positions.get("BTCUSDT"),
+                    pos_eth=self.matcher.positions.get("ETHUSDT"),
+                    equity=self.equity,
+                    clock=feed.clock,
                     unlocked_leverage=fixed_leverage,
-                    funding_stamps=ctx.get("funding_stamps"),
-                    clock=ctx.get("clock") or feed.clock,
                 )
-                if pos is not None:
-                    self._sync_trail_from_strategy(sym)
+                # Group opens: require both legs or neither (atomic pair)
+                opens = [i for i in intents if i.action == IntentAction.OPEN]
+                closes = [i for i in intents if i.action == IntentAction.CLOSE]
+                if opens:
+                    if len(self.matcher.positions) > 0:
+                        tallies["rejected"] += len(opens)
+                        opens = []
+                    elif len(opens) != 2:
+                        tallies["rejected"] += len(opens)
+                        opens = []
+                    else:
+                        for intent in opens:
+                            intent.leverage = float(fixed_leverage)
+                            # Keep strategy pair notional (1% pair risk); do not
+                            # re-size with single-leg 1% helper.
+                            if intent.size_usd <= 0:
+                                opens = []
+                                break
+                # Execute closes first if any, then opens
+                close_buf: list[dict] = []
+                for intent in closes:
+                    sym = intent.symbol
+                    ctx = ctx_b if sym == "BTCUSDT" else ctx_e
+                    trade = self._realize_close(sym, ctx["book"], meta=intent.meta)
+                    if trade:
+                        tallies["closed"] += 1
+                        close_buf.append(trade)
+                    else:
+                        tallies["rejected"] += 1
+                if close_buf:
+                    # Aggregate pair round into one metrics trade when both legs close
+                    if len(close_buf) >= 2:
+                        pair_trade = {
+                            "symbol": "BTCETH_SPREAD",
+                            "side": (close_buf[0].get("meta") or {}).get(
+                                "spread_side", "pair"
+                            ),
+                            "entry": 0.0,
+                            "exit": 0.0,
+                            "size": 0.0,
+                            "pnl": sum(float(t["pnl"]) for t in close_buf),
+                            "fees": sum(float(t["fees"]) for t in close_buf),
+                            "leverage": fixed_leverage,
+                            "meta": {
+                                "reason": (close_buf[0].get("meta") or {}).get("reason"),
+                                "setup": strat_name,
+                                "legs": close_buf,
+                                "pair_round": True,
+                            },
+                        }
+                        run_pnls.append(float(pair_trade["pnl"]))
+                        run_fees.append(float(pair_trade["fees"]))
+                        run_trades.append(pair_trade)
+                        pair_rounds[0] += 1
+                    else:
+                        for t in close_buf:
+                            run_pnls.append(float(t["pnl"]))
+                            run_fees.append(float(t["fees"]))
+                            run_trades.append(t)
+                # Atomic pair: validate/open both against the SAME equity snapshot;
+                # only deduct entry fees after both legs fill (avoids 2nd-leg risk reject).
+                opened_syms: list[str] = []
+                pending_fills: list[tuple[str, Any, Any]] = []
+                eq_snap = float(self.equity)
+                open_failed = False
+                for intent in opens:
+                    sym = intent.symbol
+                    ctx = ctx_b if sym == "BTCUSDT" else ctx_e
+                    ok, _reason, _pos, fill = self.matcher.try_open(
+                        intent,
+                        eq_snap,
+                        book=ctx["book"],
+                        halted=self.kill.halted,
+                        bar=ctx.get("bar"),
+                        prev_close=ctx.get("prev_close"),
+                    )
+                    if ok and fill is not None:
+                        pending_fills.append((sym, fill, intent))
+                        opened_syms.append(sym)
+                    else:
+                        tallies["rejected"] += 1
+                        open_failed = True
+                        break
+                if open_failed or len(pending_fills) != 2:
+                    # Soft rollback: drop legs without a second fill (no fee burn)
+                    for prev in list(opened_syms):
+                        self.matcher.positions.pop(prev, None)
+                        self._open_entry_fees.pop(prev, None)
+                    pair_state = getattr(self.strategy, "_pair", None)
+                    if isinstance(pair_state, dict):
+                        if int(pair_state.get("entries_today") or 0) > 0:
+                            pair_state["entries_today"] = int(pair_state["entries_today"]) - 1
+                        pair_state["spread_side"] = None
+                        pair_state["entry_z"] = None
+                        pair_state["spread_std"] = None
+                    live = getattr(self.strategy, "_live", None)
+                    if isinstance(live, dict):
+                        live.pop("BTCUSDT", None)
+                        live.pop("ETHUSDT", None)
+                    opened_syms.clear()
+                else:
+                    for sym, fill, intent in pending_fills:
+                        self.equity -= fill.fee
+                        self._open_entry_fees[sym] = fill.fee
+                        live = getattr(self.strategy, "_live", {}).get(sym)
+                        if live is not None:
+                            live["entry"] = fill.price
+                            live["original_size_usd"] = intent.size_usd
+                        tallies["opened"] += 1
+            else:
+                # ---- Single-symbol path (existing) ----
+                open_syms = list(self.matcher.positions.keys())
+                ordered = list(dict.fromkeys(open_syms + universe))
 
-                # Resize OPEN to 1% equity risk; enforce max 1 position globally
-                sized = []
-                for intent in intents:
-                    if intent.action == IntentAction.OPEN:
-                        if max_positions <= len(self.matcher.positions):
-                            tallies["rejected"] += 1
-                            continue
-                        if self.matcher.positions:
-                            tallies["rejected"] += 1
-                            continue
-                        intent.leverage = float(fixed_leverage)
-                        intent.size_usd = self._size_usd_for_1pct_risk(
-                            self.equity,
-                            intent.entry_price,
-                            intent.stop_price,
-                            is_maker=intent.is_maker,
-                        )
-                        if intent.size_usd <= 0:
-                            tallies["rejected"] += 1
-                            continue
-                        # Edge check before OPEN (already in risk; keep explicit)
-                        from crypto_perp_bot.risk_engine.engine import edge_survives_fees
+                for sym in ordered:
+                    ctx = feed.bar_context(sym)
+                    book = ctx["book"]
+                    candle = ctx["candles_5m"][-1] if ctx["candles_5m"] else None
+                    pos = self.matcher.positions.get(sym)
+                    intents = self.strategy.on_bar(
+                        sym,
+                        ctx["candles_5m"],
+                        book,
+                        open_interest=ctx["open_interest"],
+                        oi_prev=ctx["oi_prev"],
+                        oi_change_pct=ctx["oi_change_pct"],
+                        candles_15m=ctx["candles_15m"],
+                        candles_1d=ctx["candles_1d"],
+                        price_change_1h=ctx["price_change_1h"],
+                        position=pos,
+                        unlocked_leverage=fixed_leverage,
+                        funding_stamps=ctx.get("funding_stamps"),
+                        clock=ctx.get("clock") or feed.clock,
+                    )
+                    if pos is not None:
+                        self._sync_trail_from_strategy(sym)
 
-                        if intent.expected_edge_bps > 0 and not edge_survives_fees(
-                            intent.expected_edge_bps,
-                            intent.is_maker,
-                            self.settings.maker_fee,
-                            self.settings.taker_fee,
-                        ):
-                            tallies["rejected"] += 1
-                            continue
-                    sized.append(intent)
-
-                # Execute with candle-aware maker/gap fills for OPEN
-                for intent in sized:
-                    if intent.action == IntentAction.OPEN:
-                        ok, _reason, _pos, fill = self.matcher.try_open(
-                            intent,
-                            self.equity,
-                            book=book,
-                            halted=self.kill.halted,
-                            bar=ctx.get("bar") or candle,
-                            prev_close=ctx.get("prev_close"),
-                        )
-                        if ok and fill is not None:
-                            self.equity -= fill.fee
-                            self._open_entry_fees[sym] = fill.fee
-                            # Update live entry to actual fill
-                            live = getattr(self.strategy, "_live", {}).get(sym)
-                            if live is not None:
-                                live["entry"] = fill.price
-                                live["original_size_usd"] = intent.size_usd
-                            tallies["opened"] += 1
-                        else:
-                            tallies["rejected"] += 1
-                    elif intent.action == IntentAction.CLOSE:
-                        trade = self._realize_close(sym, book, meta=intent.meta)
-                        if trade:
-                            tallies["closed"] += 1
-                            run_pnls.append(float(trade["pnl"]))
-                            run_fees.append(float(trade["fees"]))
-                            run_trades.append(trade)
-                        else:
-                            tallies["rejected"] += 1
-                    elif intent.action == IntentAction.ADD:
-                        if not hybrid_add:
-                            tallies["rejected"] += 1
-                            continue
-                        pos = self.matcher.positions.get(sym)
-                        if pos is None:
-                            tallies["rejected"] += 1
-                            continue
-                        ok, _reason, _pos, fill = self.matcher.try_add(
-                            intent,
-                            self.equity,
-                            book,
-                            funding_adverse=False,
-                            profit_banked=pos.profit_locked,
-                            tighter_trail=pos.effective_stop,
-                        )
-                        if ok and fill is not None:
-                            self.equity -= fill.fee
-                            self._open_entry_fees[sym] = (
-                                self._open_entry_fees.get(sym, 0.0) + fill.fee
+                    sized = []
+                    for intent in intents:
+                        if intent.action == IntentAction.OPEN:
+                            if max_positions <= len(self.matcher.positions):
+                                tallies["rejected"] += 1
+                                continue
+                            if self.matcher.positions and not is_pair:
+                                tallies["rejected"] += 1
+                                continue
+                            intent.leverage = float(fixed_leverage)
+                            intent.size_usd = self._size_usd_for_1pct_risk(
+                                self.equity,
+                                intent.entry_price,
+                                intent.stop_price,
+                                is_maker=intent.is_maker,
                             )
-                            tallies["added"] += 1
-                        else:
-                            tallies["rejected"] += 1
+                            if intent.size_usd <= 0:
+                                tallies["rejected"] += 1
+                                continue
+                            from crypto_perp_bot.risk_engine.engine import edge_survives_fees
+
+                            if intent.expected_edge_bps > 0 and not edge_survives_fees(
+                                intent.expected_edge_bps,
+                                intent.is_maker,
+                                self.settings.maker_fee,
+                                self.settings.taker_fee,
+                            ):
+                                tallies["rejected"] += 1
+                                continue
+                        sized.append(intent)
+
+                    for intent in sized:
+                        if intent.action == IntentAction.OPEN:
+                            ok, _reason, _pos, fill = self.matcher.try_open(
+                                intent,
+                                self.equity,
+                                book=book,
+                                halted=self.kill.halted,
+                                bar=ctx.get("bar") or candle,
+                                prev_close=ctx.get("prev_close"),
+                            )
+                            if ok and fill is not None:
+                                self.equity -= fill.fee
+                                self._open_entry_fees[sym] = fill.fee
+                                live = getattr(self.strategy, "_live", {}).get(sym)
+                                if live is not None:
+                                    live["entry"] = fill.price
+                                    live["original_size_usd"] = intent.size_usd
+                                tallies["opened"] += 1
+                            else:
+                                tallies["rejected"] += 1
+                        elif intent.action == IntentAction.CLOSE:
+                            trade = self._realize_close(sym, book, meta=intent.meta)
+                            if trade:
+                                tallies["closed"] += 1
+                                run_pnls.append(float(trade["pnl"]))
+                                run_fees.append(float(trade["fees"]))
+                                run_trades.append(trade)
+                            else:
+                                tallies["rejected"] += 1
+                        elif intent.action == IntentAction.ADD:
+                            if not hybrid_add:
+                                tallies["rejected"] += 1
+                                continue
+                            pos = self.matcher.positions.get(sym)
+                            if pos is None:
+                                tallies["rejected"] += 1
+                                continue
+                            ok, _reason, _pos, fill = self.matcher.try_add(
+                                intent,
+                                self.equity,
+                                book,
+                                funding_adverse=False,
+                                profit_banked=pos.profit_locked,
+                                tighter_trail=pos.effective_stop,
+                            )
+                            if ok and fill is not None:
+                                self.equity -= fill.fee
+                                self._open_entry_fees[sym] = (
+                                    self._open_entry_fees.get(sym, 0.0) + fill.fee
+                                )
+                                tallies["added"] += 1
+                            else:
+                                tallies["rejected"] += 1
 
             # Daily loss kill
             if self.kill.check_daily_loss(self.equity, self.day_start_equity):
                 books = {
                     s: feed.snapshot(s) for s in list(self.matcher.positions.keys())
                 }
+                kill_buf: list[dict] = []
                 for s in list(self.matcher.positions.keys()):
                     trade = self._realize_close(
-                        s, books.get(s), meta={"reason": "daily_kill"}
+                        s, books.get(s), meta={"reason": "daily_kill", "setup": strat_name}
                     )
                     if trade:
+                        kill_buf.append(trade)
+                if is_pair and len(kill_buf) >= 2:
+                    pair_trade = {
+                        "symbol": "BTCETH_SPREAD",
+                        "side": "pair",
+                        "entry": 0.0,
+                        "exit": 0.0,
+                        "size": 0.0,
+                        "pnl": sum(float(t["pnl"]) for t in kill_buf),
+                        "fees": sum(float(t["fees"]) for t in kill_buf),
+                        "leverage": fixed_leverage,
+                        "meta": {"reason": "daily_kill", "setup": strat_name, "pair_round": True, "legs": kill_buf},
+                    }
+                    run_pnls.append(float(pair_trade["pnl"]))
+                    run_fees.append(float(pair_trade["fees"]))
+                    run_trades.append(pair_trade)
+                    pair_rounds[0] += 1
+                else:
+                    for trade in kill_buf:
                         run_pnls.append(float(trade["pnl"]))
                         run_fees.append(float(trade["fees"]))
                         run_trades.append(trade)
                 self.kill.execute(lambda _b: [], {}, self.kill.halt_reason or "daily loss")
+                pair_state = getattr(self.strategy, "_pair", None)
+                if isinstance(pair_state, dict):
+                    pair_state["spread_side"] = None
+                    pair_state["entry_z"] = None
+                live = getattr(self.strategy, "_live", None)
+                if isinstance(live, dict):
+                    live.clear()
 
             self._sim_bars_done += 1
             if self._sim_bars_done % BARS_PER_DAY == 0:
                 self.day_start_equity = self.equity
+                if self.kill.halted and str(self.kill.halt_reason).startswith("daily loss"):
+                    self.kill.reset(allow=True)
 
             equity_curve.append(float(self.equity))
             bars_run += 1
@@ -1054,12 +1267,32 @@ class PerpBot:
             books = {
                 s: feed.snapshot(s) for s in list(self.matcher.positions.keys())
             }
+            flat_buf: list[dict] = []
             for s in list(self.matcher.positions.keys()):
                 trade = self._realize_close(
-                    s, books.get(s), meta={"reason": "sim_end_flatten"}
+                    s, books.get(s), meta={"reason": "sim_end_flatten", "setup": strat_name}
                 )
                 if trade:
                     flattened += 1
+                    flat_buf.append(trade)
+            if is_pair and len(flat_buf) >= 2:
+                pair_trade = {
+                    "symbol": "BTCETH_SPREAD",
+                    "side": "pair",
+                    "entry": 0.0,
+                    "exit": 0.0,
+                    "size": 0.0,
+                    "pnl": sum(float(t["pnl"]) for t in flat_buf),
+                    "fees": sum(float(t["fees"]) for t in flat_buf),
+                    "leverage": fixed_leverage,
+                    "meta": {"reason": "sim_end_flatten", "setup": strat_name, "pair_round": True, "legs": flat_buf},
+                }
+                run_pnls.append(float(pair_trade["pnl"]))
+                run_fees.append(float(pair_trade["fees"]))
+                run_trades.append(pair_trade)
+                pair_rounds[0] += 1
+            else:
+                for trade in flat_buf:
                     run_pnls.append(float(trade["pnl"]))
                     run_fees.append(float(trade["fees"]))
                     run_trades.append(trade)
@@ -1085,6 +1318,8 @@ class PerpBot:
             "staged_unlocks": False,
             "hybrid_add": hybrid_add,
             "strategy": strat_name,
+            "pair_mode": is_pair,
+            "pair_rounds": int(pair_rounds[0]),
             "data_prefer": prefer,
             "funding_paid_net": round(funding_paid, 4),
             "bars_run": bars_run,
@@ -1112,7 +1347,7 @@ class PerpBot:
         )
         stem = report_stem or (
             f"{strat_name}_{int(days)}d"
-            if strat_name == "funding_extreme_fade"
+            if strat_name in ("funding_extreme_fade", "btc_eth_log_spread_mr")
             else f"real_paper_{int(days)}d"
         )
         paths = write_reports(report, report_dir, stem=stem)

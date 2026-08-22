@@ -62,6 +62,12 @@ class RealHistoricalFeed:
             self._by_ts[sym] = {int(c.ts.timestamp()): c for c in h.candles_5m}
             self._funding_by_sym[sym] = list(h.funding)
 
+        # Timeline-aligned candle arrays for O(k) history slices (pair/corr lookbacks).
+        self._aligned: dict[str, list[Optional[Candle]]] = {}
+        for sym in self.symbols:
+            by = self._by_ts[sym]
+            self._aligned[sym] = [by.get(ts) for ts in self.timeline]
+
         self.idx = min(max(self.lookback_5m - 1, 0), max(len(self.timeline) - 1, 0))
         self.bars_elapsed = 0
 
@@ -137,12 +143,17 @@ class RealHistoricalFeed:
 
     def _history_to(self, symbol: str, idx: int, n: int) -> list[Candle]:
         start = max(0, idx - n + 1)
-        out: list[Candle] = []
-        for i in range(start, idx + 1):
-            c = self._candle_at(symbol, i)
-            if c is not None:
-                out.append(c)
-        return out
+        arr = self._aligned.get(symbol)
+        if arr is None:
+            out: list[Candle] = []
+            for i in range(start, idx + 1):
+                c = self._candle_at(symbol, i)
+                if c is not None:
+                    out.append(c)
+            return out
+        end = min(idx + 1, len(arr))
+        start = min(start, end)
+        return [c for c in arr[start:end] if c is not None]
 
     def snapshot(
         self,

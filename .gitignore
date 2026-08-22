@@ -27,3 +27,7 @@ data/reports/*
 !data/reports/real_paper_90d.md
 !data/reports/funding_extreme_fade_90d.json
 !data/reports/funding_extreme_fade_90d.md
+!data/reports/btc_eth_log_spread_mr_90d.json
+!data/reports/btc_eth_log_spread_mr_90d.md
+!data/reports/vwap_bounce_vol_90d.json
+!data/reports/vwap_bounce_vol_90d.md

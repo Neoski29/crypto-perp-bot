@@ -1,33 +1,33 @@
 # Real-data paper harness report
 
-- Generated: `2026-08-22T06:47:33.331397+00:00`
+- Generated: `2026-08-22T06:59:31.111085+00:00`
 - Source(s): `{'BTCUSDT': 'okx_usdtm_swap_prefetch:okx', 'ETHUSDT': 'okx_usdtm_swap_prefetch:okx'}`
 - Symbols: `['BTCUSDT', 'ETHUSDT']`
-- Days requested: `90.0` / span `89.9861`
+- Days requested: `90.0` / span `89.9792`
 - Live orders: **false** (paper only)
 
 ## Combined metrics
 
 | Metric | Value |
 |---|---|
-| Equity | 1000.0 → 1000.0 |
-| PnL | 0.0 |
-| Trades | 0 |
-| Win rate | None |
-| Expectancy | None |
-| Expectancy (2× fee stress) | None |
-| Sharpe stub | None |
-| Max DD | 0.0 (0.0) |
-| Profit factor | None |
-| Fee drag % | None |
+| Equity | 1000.0 → 270.8288 |
+| PnL | -729.1712 |
+| Trades | 209 |
+| Win rate | 0.2632 |
+| Expectancy | -3.4879 |
+| Expectancy (2× fee stress) | -7.4417 |
+| Sharpe stub | -10.4312 |
+| Max DD | 739.0503 (0.735042) |
+| Profit factor | 0.2127 |
+| Fee drag % | 0.424 |
 
 ## Pass / fail (does **not** unlock live)
 
 **Result: FAIL**
 
-- `closes_ge_100`: FAIL
+- `closes_ge_100`: ok
 - `sharpe_ge_1`: FAIL
-- `max_dd_le_15pct`: ok
+- `max_dd_le_15pct`: FAIL
 - `profit_factor_ge_1_3`: FAIL
 - `expectancy_2x_fee_stress_gt_0`: FAIL
 
@@ -35,7 +35,7 @@
 
 ```json
 {
-  "timeline_bars": 25917,
+  "timeline_bars": 25915,
   "symbols": [
     "BTCUSDT",
     "ETHUSDT"
@@ -44,8 +44,8 @@
   "per_symbol": {
     "BTCUSDT": {
       "source": "okx_usdtm_swap_prefetch:okx",
-      "bars_5m": 25917,
-      "span_days": 89.98611111111111,
+      "bars_5m": 25915,
+      "span_days": 89.97916666666667,
       "oi_known": false,
       "oi_coverage": 0.0,
       "funding_coverage": 1.0,
@@ -54,8 +54,8 @@
     },
     "ETHUSDT": {
       "source": "okx_usdtm_swap_prefetch:okx",
-      "bars_5m": 25917,
-      "span_days": 89.98611111111111,
+      "bars_5m": 25915,
+      "span_days": 89.97916666666667,
       "oi_known": false,
       "oi_coverage": 0.0,
       "funding_coverage": 1.0,
@@ -85,3 +85,4 @@
 
 ## Per symbol
 
+- **BTCETH_SPREAD**: {'trade_count': 209, 'expectancy': -3.4879, 'win_rate': 0.2632, 'sharpe_stub': -10.4312, 'pnl_total': -728.9691, 'fees_total': 826.3409}

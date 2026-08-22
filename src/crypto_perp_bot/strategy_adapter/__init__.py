@@ -1,4 +1,5 @@
 from .base import StrategyAdapter
+from .btc_eth_log_spread_mr import BtcEthLogSpreadMR
 from .funding_extreme_fade import FundingExtremeFade
 from .placeholder import PlaceholderMomentumStrategy
 from .vwap_funding import (
@@ -11,6 +12,7 @@ from .vwap_funding import (
 STRATEGIES = {
     VwapFundingStrategy.name: VwapFundingStrategy,
     FundingExtremeFade.name: FundingExtremeFade,
+    BtcEthLogSpreadMR.name: BtcEthLogSpreadMR,
     PlaceholderMomentumStrategy.name: PlaceholderMomentumStrategy,
 }
 
@@ -22,6 +24,16 @@ def build_strategy(name: str, **kwargs):
     if cls is None:
         known = ", ".join(sorted(STRATEGIES))
         raise ValueError(f"unknown strategy {name!r}; known: {known}")
+    # Pair MR / fade strategies do not take arbitrary Vwap knobs
+    if cls is BtcEthLogSpreadMR:
+        allowed = {
+            "leverage",
+            "taker_fee",
+            "maker_fee",
+            "allow_hybrid_add",
+            "size_usd",
+        }
+        kwargs = {k: v for k, v in kwargs.items() if k in allowed}
     return cls(**kwargs)
 
 
@@ -30,6 +42,7 @@ __all__ = [
     "PlaceholderMomentumStrategy",
     "VwapFundingStrategy",
     "FundingExtremeFade",
+    "BtcEthLogSpreadMR",
     "STRATEGIES",
     "build_strategy",
     "be_plus_fees_stop",
