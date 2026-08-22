@@ -46,13 +46,18 @@ class PaperMatcher:
     ) -> tuple[float, bool]:
         """Returns (price, is_maker_fill). Accepts candle= or bar=."""
         c = candle if candle is not None else bar
+        limit = getattr(intent, "limit_price", None)
         plan = plan_limit_mid_fill(
             intent.side,
             book,
             c,
             want_maker=bool(intent.is_maker),
             prev_close=prev_close,
+            limit_price=limit,
+            require_touch=bool(limit),
         )
+        if not plan.filled:
+            return 0.0, False
         return plan.price, plan.is_maker
 
     def try_open(
@@ -74,6 +79,8 @@ class PaperMatcher:
         px, maker_fill = self._fill_price(
             intent, book, candle=candle, bar=bar, prev_close=prev_close
         )
+        if px <= 0:
+            return False, "limit_not_touched", None, None
         qty = intent.size_usd / px if px > 0 else 0.0
         fee = intent.size_usd * fee_rate(maker_fill, self.maker_fee, self.taker_fee)
         fill = Fill(

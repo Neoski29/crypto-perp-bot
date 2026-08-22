@@ -374,11 +374,11 @@ def sim_cmd(
 @click.option("--port", default=8787, show_default=True, type=int)
 @click.option("--no-browser", is_flag=True, help="Do not auto-open browser")
 def dashboard_cmd(host: str, port: int, no_browser: bool) -> None:
-    """Thin Mac-friendly paper dashboard (local browser). No live orders."""
-    os.environ.setdefault("EXECUTION_MODE", "paper")
+    """Thin Mac-friendly paper dashboard (local browser). H8b paper; no live orders."""
+    os.environ["EXECUTION_MODE"] = "paper"
     from crypto_perp_bot.dashboard import run_dashboard
 
-    console.print("[bold]Paper dashboard[/bold] — live place_order stays locked.")
+    console.print("[bold]H8b paper dashboard[/bold] — LIVE LOCKED, simulated fills only.")
     run_dashboard(host=host, port=port, open_browser=not no_browser)
 
 
