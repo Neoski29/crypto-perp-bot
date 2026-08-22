@@ -169,7 +169,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Paper Trading Watch</title>
+<title>Paper Trading</title>
 <style>
   :root {
     --bg:#0b1220; --card:#152035; --line:#243352; --fg:#f2f6fc; --muted:#9aa8c0;
@@ -178,59 +178,63 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   * { box-sizing:border-box; }
   body {
     margin:0; min-height:100vh;
-    font:16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
-    background:radial-gradient(1200px 600px at 10% -10%, #1a2b4a 0%, var(--bg) 55%);
+    font:17px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+    background:radial-gradient(1100px 520px at 8% -8%, #1a2b4a 0%, var(--bg) 55%);
     color:var(--fg);
   }
-  .wrap { max-width:920px; margin:0 auto; padding:28px 20px 40px; }
-  .badges { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:18px; }
+  .wrap { max-width:720px; margin:0 auto; padding:28px 18px 48px; }
+  .badges { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:20px; }
   .badge {
-    display:inline-flex; align-items:center; gap:6px;
-    padding:6px 12px; border-radius:999px; font-size:13px; font-weight:700;
-    letter-spacing:.02em; border:1px solid transparent;
+    display:inline-flex; align-items:center;
+    padding:8px 14px; border-radius:999px; font-size:14px; font-weight:800;
+    letter-spacing:.03em; border:1px solid transparent;
   }
   .badge.paper { background:#12344a; color:var(--paper); border-color:#1f5f82; }
   .badge.lock { background:#3a2f12; color:var(--lock); border-color:#7a5b16; }
-  h1 { margin:0 0 6px; font-size:22px; font-weight:700; }
-  .sub { color:var(--muted); margin-bottom:22px; font-size:14px; }
   .hero {
-    background:var(--card); border:1px solid var(--line); border-radius:18px;
-    padding:22px 24px; margin-bottom:16px;
+    background:var(--card); border:1px solid var(--line); border-radius:20px;
+    padding:26px 24px; margin-bottom:16px;
   }
-  .label { color:var(--muted); font-size:13px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
-  .equity { font-size:48px; font-weight:750; font-variant-numeric:tabular-nums; margin:6px 0 10px; letter-spacing:-.02em; }
-  .today { font-size:22px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .label { color:var(--muted); font-size:13px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+  .equity { font-size:56px; font-weight:800; font-variant-numeric:tabular-nums; margin:8px 0 18px; letter-spacing:-.03em; }
+  .today { font-size:28px; font-weight:750; font-variant-numeric:tabular-nums; margin-top:6px; }
   .good { color:var(--good); } .bad { color:var(--bad); }
-  .grid { display:grid; gap:14px; grid-template-columns:1fr; }
-  @media (min-width:720px){ .grid.two { grid-template-columns:1fr 1fr; } }
   .card {
-    background:var(--card); border:1px solid var(--line); border-radius:16px; padding:16px 18px;
+    background:var(--card); border:1px solid var(--line); border-radius:16px;
+    padding:18px 18px; margin-bottom:14px;
   }
-  .card h2 { margin:0 0 12px; font-size:15px; font-weight:700; }
-  canvas { width:100%; height:140px; display:block; }
-  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:14px; }
-  th { text-align:left; color:var(--muted); font-weight:600; font-size:12px; padding:0 0 8px; }
-  td { padding:8px 0; border-top:1px solid var(--line); }
-  .empty { color:var(--muted); padding:8px 0; }
-  .bar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:14px 0 8px; }
+  .card h2 { margin:0 0 12px; font-size:16px; font-weight:750; }
+  canvas { width:100%; height:120px; display:block; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:15px; }
+  th { text-align:left; color:var(--muted); font-weight:650; font-size:12px; padding:0 0 8px; }
+  td { padding:10px 0; border-top:1px solid var(--line); }
+  .empty { color:var(--muted); padding:6px 0; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin:16px 0 4px; }
   button {
-    appearance:none; border:0; border-radius:12px; padding:10px 14px;
-    background:#1f6feb; color:white; font-weight:700; font-size:14px; cursor:pointer;
+    appearance:none; border:0; border-radius:12px; padding:12px 16px;
+    background:#1f6feb; color:white; font-weight:750; font-size:15px; cursor:pointer;
   }
-  button:hover { filter:brightness(1.08); }
-  button.secondary { background:#243352; color:var(--fg); }
+  button:hover { filter:brightness(1.06); }
+  button.ghost { background:#243352; color:var(--fg); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
   .hint { color:var(--muted); font-size:13px; }
-  footer { margin-top:18px; color:var(--muted); font-size:12px; }
+  .banner {
+    display:none; margin-bottom:14px; padding:12px 14px; border-radius:12px;
+    background:#3a2f12; color:var(--lock); border:1px solid #7a5b16; font-weight:650;
+  }
+  details.more { margin-top:8px; color:var(--muted); font-size:14px; }
+  details.more summary { cursor:pointer; margin-bottom:10px; }
+  footer { margin-top:20px; color:var(--muted); font-size:12px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="badges">
-    <span class="badge paper" id="modeBadge">PAPER</span>
+    <span class="badge paper">PAPER</span>
     <span class="badge lock">LIVE LOCKED</span>
   </div>
-  <h1>Paper trading watch</h1>
-  <div class="sub">Fake money only. Real live trading stays off.</div>
+
+  <div class="banner" id="pausedBanner">Paused — new trades are stopped</div>
 
   <div class="hero">
     <div class="label">Account value</div>
@@ -239,42 +243,43 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     <div class="today" id="profit">—</div>
   </div>
 
-  <div class="card" style="margin-bottom:14px">
-    <h2>Controls</h2>
-    <div id="pauseState" class="hint" style="margin-bottom:10px">Status: —</div>
-    <div class="bar" style="margin:0">
-      <button id="btnPause" type="button">Pause trading</button>
-      <button id="btnResume" type="button" class="secondary">Resume trading</button>
-      <button id="btnExitAll" type="button" class="secondary">Exit all open trades</button>
-      <button id="btnDemo" type="button" class="secondary">Load demo data</button>
-    </div>
-    <div class="bar" style="margin-top:10px">
-      <button type="button" disabled title="Not available in paper" style="opacity:.45;cursor:not-allowed;background:#3a3f4b">Transfer profits to wallet</button>
-      <span class="hint">Coming when live is unlocked · not available in paper</span>
-    </div>
-    <div class="hint" id="msg" style="margin-top:10px">Updates every 2 seconds</div>
+  <div class="card">
+    <h2>Open trades</h2>
+    <div id="opens"><div class="empty">None right now</div></div>
   </div>
 
-  <div class="grid two" style="margin-bottom:14px">
-    <div class="card">
-      <h2>Open trades</h2>
-      <div id="opens"><div class="empty">None right now</div></div>
-    </div>
-    <div class="card">
-      <h2>Account over time</h2>
-      <canvas id="curve" height="140"></canvas>
-    </div>
+  <div class="card">
+    <h2>Account over time</h2>
+    <canvas id="curve" height="120"></canvas>
   </div>
 
   <div class="card">
     <h2>Recent fills</h2>
     <table>
-      <thead><tr><th>When</th><th>Coin</th><th>Side</th><th>Profit</th></tr></thead>
+      <thead><tr><th>When</th><th>Coin</th><th>Buy / sell</th><th>Profit</th></tr></thead>
       <tbody id="fills"></tbody>
     </table>
   </div>
 
-  <footer>Paper mode · live trading locked · local only</footer>
+  <div class="row">
+    <button id="btnDemo" type="button">Start demo paper</button>
+    <span class="hint" id="msg">Updates every few seconds</span>
+  </div>
+
+  <details class="more">
+    <summary>More paper actions</summary>
+    <div class="row" style="margin-top:0">
+      <button id="btnPause" type="button" class="ghost">Pause trading</button>
+      <button id="btnResume" type="button" class="ghost">Resume trading</button>
+      <button id="btnExitAll" type="button" class="ghost">Exit all open trades</button>
+    </div>
+    <div class="row">
+      <button type="button" disabled title="Not available in paper">Transfer profits to wallet</button>
+      <span class="hint">Coming when live is unlocked</span>
+    </div>
+  </details>
+
+  <footer>Fake money only · live trading stays off · local on your Mac</footer>
 </div>
 <script>
 function money(n){
@@ -282,16 +287,22 @@ function money(n){
   return Number(n).toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2});
 }
 function cls(n){ return n>0?'good':(n<0?'bad':''); }
+function sideLabel(s){
+  s=(s||'').toLowerCase();
+  if(s==='long') return 'Buy';
+  if(s==='short') return 'Sell';
+  return s||'—';
+}
 function drawCurve(pts){
   const c=document.getElementById('curve');
   const dpr=window.devicePixelRatio||1;
-  const w=c.clientWidth, h=140;
+  const w=c.clientWidth, h=120;
   c.width=w*dpr; c.height=h*dpr;
   const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,w,h);
   if(!pts||pts.length<2){
-    ctx.fillStyle='#9aa8c0'; ctx.font='13px sans-serif';
-    ctx.fillText('No history yet — tap “Load demo data”', 8, 24);
+    ctx.fillStyle='#9aa8c0'; ctx.font='14px sans-serif';
+    ctx.fillText('No history yet — tap Start demo paper', 8, 28);
     return;
   }
   const min=Math.min(...pts), max=Math.max(...pts), pad=10;
@@ -302,11 +313,9 @@ function drawCurve(pts){
   ctx.stroke();
 }
 function render(d){
-  document.getElementById('modeBadge').textContent = (d.mode||'paper').toUpperCase();
   const paused=!!d.paused;
-  const ps=document.getElementById('pauseState');
-  ps.textContent = paused ? ('Paused — new trades stopped'+(d.pause_reason?(' ('+d.pause_reason+')'):'')) : 'Trading on (paper)';
-  ps.style.color = paused ? '#ffc857' : '#9aa8c0';
+  const ban=document.getElementById('pausedBanner');
+  ban.style.display = paused ? 'block' : 'none';
   document.getElementById('btnPause').disabled = paused;
   document.getElementById('btnResume').disabled = !paused;
 
@@ -315,31 +324,32 @@ function render(d){
   const pel=document.getElementById('profit');
   pel.textContent = (p>0?'+':'')+'$'+money(p);
   pel.className = 'today '+cls(p);
+
   const opens=d.open_trades||[];
   const box=document.getElementById('opens');
   if(!opens.length) box.innerHTML='<div class="empty">None right now</div>';
   else box.innerHTML = opens.map(o=>{
     const up=Number(o.upnl||0);
     const sym=o.symbol||'';
-    return `<div style="padding:8px 0;border-top:1px solid #243352">
-      <strong>${sym}</strong> · ${o.side||''}<br/>
-      <span style="color:#9aa8c0">Entry $${money(o.entry)} · Stop $${money(o.stop)}</span><br/>
-      Open profit: <span class="${cls(up)}">$${money(up)}</span><br/>
-      <button type="button" class="secondary exitOne" data-sym="${sym}" style="margin-top:8px;padding:8px 10px;font-size:13px">Exit this trade</button>
+    return `<div style="padding:10px 0;border-top:1px solid #243352">
+      <strong>${sym}</strong> · ${sideLabel(o.side)}<br/>
+      Open profit: <span class="${cls(up)}">$${money(up)}</span>
+      <button type="button" class="ghost exitOne" data-sym="${sym}" style="margin-left:10px;padding:8px 10px;font-size:13px">Exit this trade</button>
     </div>`;
   }).join('');
   box.querySelectorAll('.exitOne').forEach(btn=>{
     btn.onclick=()=>exitOne(btn.getAttribute('data-sym'));
   });
+
   const fills=d.recent_fills||[];
   const tb=document.getElementById('fills');
   if(!fills.length){
-    tb.innerHTML='<tr><td colspan="4" class="empty">No fills yet — tap “Load demo data”</td></tr>';
+    tb.innerHTML='<tr><td colspan="4" class="empty">No fills yet — tap Start demo paper</td></tr>';
   } else {
     tb.innerHTML = fills.map(f=>{
       const pnl=Number(f.pnl||0);
       const when=(f.closed_at||'').replace('T',' ').slice(0,16);
-      return `<tr><td>${when}</td><td>${f.symbol||''}</td><td>${f.side||''}</td>
+      return `<tr><td>${when}</td><td>${f.symbol||''}</td><td>${sideLabel(f.side)}</td>
         <td class="${cls(pnl)}">$${money(pnl)}</td></tr>`;
     }).join('');
   }
@@ -356,9 +366,9 @@ async function post(url, body){
   return r.json();
 }
 document.getElementById('btnDemo').onclick = async ()=>{
-  document.getElementById('msg').textContent='Loading demo…';
+  document.getElementById('msg').textContent='Starting demo…';
   const j=await post('/api/seed-demo');
-  document.getElementById('msg').textContent = j.note||'Demo loaded';
+  document.getElementById('msg').textContent = j.note||'Demo ready';
   tick();
 };
 document.getElementById('btnPause').onclick = async ()=>{
