@@ -262,6 +262,8 @@ class PerpBot:
                     "upnl": round(upnl, 4),
                     "add_count": pos.add_count,
                     "profit_locked": pos.profit_locked,
+                    "opened_at": pos.opened_at.isoformat() if pos.opened_at else None,
+                    "position_id": pos.position_id,
                 }
             )
         return rows

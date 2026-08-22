@@ -1,0 +1,11 @@
+{
+  "name": "crypto-perp-bot",
+  "install": "sudo apt-get update && sudo apt-get install -y python3-venv && python3 -m venv .venv && . .venv/bin/activate && pip install --upgrade pip && pip install -e \".[dev]\"",
+  "terminals": [
+    {
+      "name": "paper-dashboard",
+      "command": ". .venv/bin/activate && EXECUTION_MODE=paper python -m crypto_perp_bot.cli.main dashboard --host 127.0.0.1 --port 8787 --no-browser"
+    }
+  ],
+  "ports": [8787]
+}
