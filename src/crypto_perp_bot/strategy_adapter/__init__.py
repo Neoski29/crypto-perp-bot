@@ -8,6 +8,7 @@ from .trend_funding_gate_4h import TrendFundingGate4h
 from .ema_macd_rsi_4h_confluence import EmaMacdRsi4hConfluence
 from .donchian_90_fund_filter import Donchian90FundFilter
 from .orb_utc_1h import OrbUtc1h
+from .vwap_trend_hold import VwapTrendHold
 from .funding_extreme_fade import FundingExtremeFade
 from .placeholder import PlaceholderMomentumStrategy
 from .vwap_funding import (
@@ -29,6 +30,7 @@ STRATEGIES = {
     EmaMacdRsi4hConfluence.name: EmaMacdRsi4hConfluence,
     Donchian90FundFilter.name: Donchian90FundFilter,
     OrbUtc1h.name: OrbUtc1h,
+    VwapTrendHold.name: VwapTrendHold,
     PlaceholderMomentumStrategy.name: PlaceholderMomentumStrategy,
 }
 
@@ -119,6 +121,16 @@ def build_strategy(name: str, **kwargs):
             "risk_pct",
         }
         kwargs = {k: v for k, v in kwargs.items() if k in allowed}
+    elif cls is VwapTrendHold:
+        allowed = {
+            "leverage",
+            "taker_fee",
+            "maker_fee",
+            "allow_hybrid_add",
+            "size_usd",
+            "risk_pct",
+        }
+        kwargs = {k: v for k, v in kwargs.items() if k in allowed}
     return cls(**kwargs)
 
 
@@ -136,6 +148,7 @@ __all__ = [
     "EmaMacdRsi4hConfluence",
     "Donchian90FundFilter",
     "OrbUtc1h",
+    "VwapTrendHold",
     "STRATEGIES",
     "build_strategy",
     "be_plus_fees_stop",

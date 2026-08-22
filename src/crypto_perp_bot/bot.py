@@ -844,7 +844,7 @@ class PerpBot:
                 "taker_fee": self.settings.taker_fee,
                 "maker_fee": self.settings.maker_fee,
             }
-            if strategy_name in ("donchian_4h_breakout", "donchian_4h_breakout_ext", "trend_funding_gate_4h", "htf_trend_pullback", "ema_macd_rsi_4h_confluence", "donchian_90_fund_filter", "orb_utc_1h"):
+            if strategy_name in ("donchian_4h_breakout", "donchian_4h_breakout_ext", "trend_funding_gate_4h", "htf_trend_pullback", "ema_macd_rsi_4h_confluence", "donchian_90_fund_filter", "orb_utc_1h", "vwap_trend_hold"):
                 _kw["risk_pct"] = 0.02
             self.strategy = build_strategy(strategy_name, **_kw)
         strat_name = getattr(self.strategy, "name", "unknown")
@@ -853,10 +853,11 @@ class PerpBot:
         is_trend_fg = strat_name == "trend_funding_gate_4h"
         is_htf_pb = strat_name == "htf_trend_pullback"
         is_orb = strat_name == "orb_utc_1h"
+        is_vwap_th = strat_name == "vwap_trend_hold"
         is_ema_conf = strat_name == "ema_macd_rsi_4h_confluence"
         is_4h_channel = is_donchian or is_trend_fg or is_ema_conf
         # Pedro override: 4h channel/trend + htf pullback risk 2% equity
-        if is_4h_channel or is_htf_pb or is_orb:
+        if is_4h_channel or is_htf_pb or is_orb or is_vwap_th:
             self.settings = self.settings.model_copy(update={"max_risk_pct": 0.02})
             self.risk.max_risk_pct = 0.02
         if hybrid_add is None:
@@ -871,6 +872,7 @@ class PerpBot:
                 "ema_macd_rsi_4h_confluence",
                 "donchian_90_fund_filter",
                 "orb_utc_1h",
+                "vwap_trend_hold",
             )
         hybrid_add = bool(hybrid_add)
         if hasattr(self.strategy, "allow_hybrid_add"):
@@ -1517,6 +1519,7 @@ class PerpBot:
                 "ema_macd_rsi_4h_confluence",
                 "donchian_90_fund_filter",
                 "orb_utc_1h",
+                "vwap_trend_hold",
             )
             else f"real_paper_{int(days)}d"
         )
