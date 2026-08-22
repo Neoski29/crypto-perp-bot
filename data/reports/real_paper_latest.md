@@ -1,6 +1,6 @@
 # Real-data paper harness report
 
-- Generated: `2026-08-22T07:03:15.568605+00:00`
+- Generated: `2026-08-22T07:04:55.278994+00:00`
 - Source(s): `{'BTCUSDT': 'okx_usdtm_swap_prefetch:okx', 'ETHUSDT': 'okx_usdtm_swap_prefetch:okx'}`
 - Symbols: `['BTCUSDT', 'ETHUSDT']`
 - Days requested: `90.0` / span `89.9757`
@@ -10,16 +10,16 @@
 
 | Metric | Value |
 |---|---|
-| Equity | 1000.0 → 266.6206 |
-| PnL | -733.3794 |
-| Trades | 212 |
-| Win rate | 0.25 |
-| Expectancy | -3.4579 |
-| Expectancy (2× fee stress) | -7.3576 |
-| Sharpe stub | -10.4679 |
-| Max DD | 743.1897 (0.739159) |
-| Profit factor | 0.2109 |
-| Fee drag % | 0.4236 |
+| Equity | 1000.0 → 806.2892 |
+| PnL | -193.7108 |
+| Trades | 131 |
+| Win rate | 0.313 |
+| Expectancy | -1.4772 |
+| Expectancy (2× fee stress) | -3.3496 |
+| Sharpe stub | -2.4027 |
+| Max DD | 216.2869 (0.215573) |
+| Profit factor | 0.6825 |
+| Fee drag % | 0.193 |
 
 ## Pass / fail (does **not** unlock live)
 
@@ -85,4 +85,5 @@
 
 ## Per symbol
 
-- **BTCETH_SPREAD**: {'trade_count': 212, 'expectancy': -3.4579, 'win_rate': 0.25, 'sharpe_stub': -10.4679, 'pnl_total': -733.0797, 'fees_total': 826.7278}
+- **BTCUSDT**: {'trade_count': 42, 'expectancy': -1.155, 'win_rate': 0.3571, 'sharpe_stub': -1.8301, 'pnl_total': -48.5119, 'fees_total': 79.0116}
+- **ETHUSDT**: {'trade_count': 89, 'expectancy': -1.6292, 'win_rate': 0.2921, 'sharpe_stub': -2.6927, 'pnl_total': -144.9957, 'fees_total': 166.2826}

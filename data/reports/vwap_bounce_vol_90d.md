@@ -1,6 +1,6 @@
 # Real-data paper harness report
 
-- Generated: `2026-08-22T07:02:16.535508+00:00`
+- Generated: `2026-08-22T07:04:55.278994+00:00`
 - Source(s): `{'BTCUSDT': 'okx_usdtm_swap_prefetch:okx', 'ETHUSDT': 'okx_usdtm_swap_prefetch:okx'}`
 - Symbols: `['BTCUSDT', 'ETHUSDT']`
 - Days requested: `90.0` / span `89.9757`
