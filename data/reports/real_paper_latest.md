@@ -1,89 +1,104 @@
 # Real-data paper harness report
 
-- Generated: `2026-08-22T07:19:41.796522+00:00`
-- Source(s): `{'BTCUSDT': 'okx_usdtm_swap_prefetch:okx', 'ETHUSDT': 'okx_usdtm_swap_prefetch:okx'}`
-- Symbols: `['BTCUSDT', 'ETHUSDT']`
-- Days requested: `90.0` / span `89.9653`
+- Generated: `2026-08-22T07:33:52.557874+00:00`
+- Source(s): `{'BTCUSDT': 'okx_usdtm_swap_proxy', 'ETHUSDT': 'okx_usdtm_swap_proxy', 'SOLUSDT': 'okx_usdtm_swap_proxy'}`
+- Symbols: `['BTCUSDT', 'ETHUSDT', 'SOLUSDT']`
+- Days requested: `365.0` / span `364.9965`
 - Live orders: **false** (paper only)
 
 ## Combined metrics
 
 | Metric | Value |
 |---|---|
-| Equity | 1000.0 → 1164.3151 |
-| PnL | 164.3151 |
-| Trades | 20 |
-| Win rate | 0.2 |
-| Expectancy | 8.3103 |
-| Expectancy (2× fee stress) | 6.7156 |
-| Sharpe stub | 1.9765 |
-| Max DD | 153.7069 (0.153707) |
-| Profit factor | 1.6829 |
-| Fee drag % | 0.0466 |
+| Equity | 1000.0 → 898.0195 |
+| PnL | -101.9805 |
+| Trades | 98 |
+| Win rate | 0.2041 |
+| Expectancy | -1.0462 |
+| Expectancy (2× fee stress) | -2.6805 |
+| Sharpe stub | 0.1594 |
+| Max DD | 601.0414 (0.481514) |
+| Profit factor | 0.9361 |
+| Fee drag % | 0.0491 |
 
 ## Pass / fail (does **not** unlock live)
 
 **Result: FAIL**
 
 - `closes_ge_100`: FAIL
-- `sharpe_ge_1`: ok
+- `sharpe_ge_1`: FAIL
 - `max_dd_le_15pct`: FAIL
-- `profit_factor_ge_1_3`: ok
-- `expectancy_2x_fee_stress_gt_0`: ok
+- `profit_factor_ge_1_3`: FAIL
+- `expectancy_2x_fee_stress_gt_0`: FAIL
 
 ## Data quality
 
 ```json
 {
-  "timeline_bars": 25911,
+  "timeline_bars": 105120,
   "symbols": [
     "BTCUSDT",
-    "ETHUSDT"
+    "ETHUSDT",
+    "SOLUSDT"
   ],
-  "source": "okx_usdtm_swap_prefetch:okx",
+  "source": "okx_usdtm_swap_proxy",
   "per_symbol": {
     "BTCUSDT": {
-      "source": "okx_usdtm_swap_prefetch:okx",
-      "bars_5m": 25911,
-      "span_days": 89.96527777777777,
+      "source": "okx_usdtm_swap_proxy",
+      "bars_5m": 105120,
+      "span_days": 364.99652777777777,
       "oi_known": false,
       "oi_coverage": 0.0,
-      "funding_coverage": 1.0,
+      "funding_coverage": 0.2633,
       "gap_bars_5m": 0,
-      "funding_stamps": 270
+      "funding_stamps": 288
     },
     "ETHUSDT": {
-      "source": "okx_usdtm_swap_prefetch:okx",
-      "bars_5m": 25911,
-      "span_days": 89.96527777777777,
+      "source": "okx_usdtm_swap_proxy",
+      "bars_5m": 105120,
+      "span_days": 364.99652777777777,
       "oi_known": false,
       "oi_coverage": 0.0,
-      "funding_coverage": 1.0,
+      "funding_coverage": 0.2633,
       "gap_bars_5m": 0,
-      "funding_stamps": 270
+      "funding_stamps": 288
+    },
+    "SOLUSDT": {
+      "source": "okx_usdtm_swap_proxy",
+      "bars_5m": 105120,
+      "span_days": 364.99652777777777,
+      "oi_known": false,
+      "oi_coverage": 0.0,
+      "funding_coverage": 0.2633,
+      "gap_bars_5m": 0,
+      "funding_stamps": 288
     }
   },
   "oi_coverage": {
     "BTCUSDT": 0.0,
-    "ETHUSDT": 0.0
+    "ETHUSDT": 0.0,
+    "SOLUSDT": 0.0
   },
   "funding_coverage": {
-    "BTCUSDT": 1.0,
-    "ETHUSDT": 1.0
+    "BTCUSDT": 0.2633,
+    "ETHUSDT": 0.2633,
+    "SOLUSDT": 0.2633
   },
   "gaps": {
     "BTCUSDT": 0,
-    "ETHUSDT": 0
+    "ETHUSDT": 0,
+    "SOLUSDT": 0
   },
   "oi_known": false,
   "notes": [
     "historical OI often unavailable on public REST \u2014 oi_known=false",
-    "data_source=okx_usdtm_swap_prefetch:okx"
+    "data_source=okx_usdtm_swap_proxy"
   ]
 }
 ```
 
 ## Per symbol
 
-- **BTCUSDT**: {'trade_count': 17, 'expectancy': -13.1168, 'win_rate': 0.0588, 'sharpe_stub': -18.8212, 'pnl_total': -222.9854, 'fees_total': 27.0175}
-- **ETHUSDT**: {'trade_count': 3, 'expectancy': 129.7303, 'win_rate': 1.0, 'sharpe_stub': None, 'pnl_total': 389.191, 'fees_total': 4.8763}
+- **BTCUSDT**: {'trade_count': 57, 'expectancy': -1.2472, 'win_rate': 0.2105, 'sharpe_stub': 0.0822, 'pnl_total': -71.0931, 'fees_total': 94.6569}
+- **SOLUSDT**: {'trade_count': 19, 'expectancy': 1.3947, 'win_rate': 0.2632, 'sharpe_stub': 0.823, 'pnl_total': 26.4987, 'fees_total': 30.7975}
+- **ETHUSDT**: {'trade_count': 22, 'expectancy': -2.6335, 'win_rate': 0.1364, 'sharpe_stub': -0.1269, 'pnl_total': -57.9369, 'fees_total': 34.6999}

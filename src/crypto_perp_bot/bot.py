@@ -844,12 +844,12 @@ class PerpBot:
                 "taker_fee": self.settings.taker_fee,
                 "maker_fee": self.settings.maker_fee,
             }
-            if strategy_name in ("donchian_4h_breakout", "trend_funding_gate_4h"):
+            if strategy_name in ("donchian_4h_breakout", "donchian_4h_breakout_ext", "trend_funding_gate_4h"):
                 _kw["risk_pct"] = 0.02
             self.strategy = build_strategy(strategy_name, **_kw)
         strat_name = getattr(self.strategy, "name", "unknown")
         is_pair = strat_name == "btc_eth_log_spread_mr"
-        is_donchian = strat_name == "donchian_4h_breakout"
+        is_donchian = strat_name in ("donchian_4h_breakout", "donchian_4h_breakout_ext")
         is_trend_fg = strat_name == "trend_funding_gate_4h"
         is_4h_channel = is_donchian or is_trend_fg
         # Pedro override: 4h channel/trend strategies risk 2% equity (default elsewhere 1%)
@@ -862,6 +862,7 @@ class PerpBot:
                 "btc_eth_log_spread_mr",
                 "vwap_bounce_vol",
                 "donchian_4h_breakout",
+                "donchian_4h_breakout_ext",
                 "trend_funding_gate_4h",
             )
         hybrid_add = bool(hybrid_add)
@@ -1497,6 +1498,7 @@ class PerpBot:
                 "btc_eth_log_spread_mr",
                 "vwap_bounce_vol",
                 "donchian_4h_breakout",
+                "donchian_4h_breakout_ext",
                 "trend_funding_gate_4h",
             )
             else f"real_paper_{int(days)}d"

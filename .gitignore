@@ -35,3 +35,5 @@ data/reports/*
 !data/reports/donchian_4h_breakout_90d.md
 !data/reports/trend_funding_gate_4h_90d.json
 !data/reports/trend_funding_gate_4h_90d.md
+!data/reports/donchian_4h_breakout_ext_365d.json
+!data/reports/donchian_4h_breakout_ext_365d.md

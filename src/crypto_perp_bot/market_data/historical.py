@@ -27,10 +27,30 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _http_get_json(url: str, timeout: float = 30.0) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def _http_get_json(url: str, timeout: float = 30.0, *, retries: int = 8) -> Any:
+    last_err: Exception | None = None
+    for attempt in range(max(1, int(retries))):
+        req = urllib.request.Request(
+            url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            if exc.code in (429, 500, 502, 503, 504) and attempt + 1 < retries:
+                time.sleep(min(60.0, 1.5 * (2 ** attempt)))
+                continue
+            raise
+        except (TimeoutError, urllib.error.URLError) as exc:
+            last_err = exc
+            if attempt + 1 < retries:
+                time.sleep(min(30.0, 1.0 * (2 ** attempt)))
+                continue
+            raise
+    if last_err:
+        raise last_err
+    raise RuntimeError(f"HTTP GET failed for {url}")
 
 
 def _ts_to_dt(ts: float | int) -> datetime:
@@ -424,6 +444,10 @@ def _load_okx_prefetch_klines(
     candles = [by_ts[k] for k in sorted(by_ts)]
     if len(candles) < 100:
         return None
+    span_days = (candles[-1].ts - candles[0].ts).total_seconds() / 86400.0
+    # Reject thin prefetch when caller asks for a much longer window (e.g. 365d)
+    if span_days < float(days) * 0.80:
+        return None
     src = str(raw.get("source") or "okx")
     label = f"okx_usdtm_swap_prefetch:{src}"
     return candles, label
@@ -450,6 +474,10 @@ def _load_okx_prefetch_funding(
     stamps = [uniq[k] for k in sorted(uniq)]
     if not stamps:
         return None
+    span_days = (stamps[-1].ts - stamps[0].ts).total_seconds() / 86400.0
+    # Reject thin prefetch when caller asks for a much longer window (e.g. 365d)
+    if span_days < float(days) * 0.80:
+        return None
     src = str(raw.get("source") or "okx")
     return stamps, f"okx_funding_prefetch:{src}"
 
@@ -459,7 +487,7 @@ def fetch_okx_swap_klines(
     *,
     days: float = 90.0,
     cache_dir: Optional[Path] = None,
-    sleep_s: float = 0.12,
+    sleep_s: float = 0.25,
 ) -> tuple[list[Candle], str]:
     """OKX USDT-M swap history (fallback proxy when MEXC/Binance blocked)."""
     cache_dir = cache_dir or default_cache_dir()
@@ -483,14 +511,53 @@ def fetch_okx_swap_klines(
             )
             for row in cached["candles"]
         ]
-        return candles, cached.get("source", "okx_swap_cache")
+        if candles:
+            span = (candles[-1].ts - candles[0].ts).total_seconds() / 86400.0
+            if span >= float(days) * 0.80:
+                return candles, cached.get("source", "okx_swap_cache")
 
     inst = _symbol_okx_swap(symbol)
     cutoff = _utcnow() - timedelta(days=days)
     by_ts: dict[int, Candle] = {}
+    # Seed from thin prefetch / partial cache to reduce API volume
+    seed_path = cache_dir / f"okx_{symbol.upper()}_5m.json"
+    seed = _load_cache(seed_path)
+    if seed and seed.get("rows"):
+        for row in seed["rows"]:
+            ts = _ts_to_dt(row[0])
+            if ts < cutoff:
+                continue
+            key = int(ts.timestamp())
+            by_ts[key] = Candle(
+                symbol=symbol,
+                ts=ts,
+                open=float(row[1]),
+                high=float(row[2]),
+                low=float(row[3]),
+                close=float(row[4]),
+                volume=float(row[5]),
+            )
+    if cached and cached.get("candles"):
+        for row in cached["candles"]:
+            ts = _ts_to_dt(row["ts"])
+            if ts < cutoff:
+                continue
+            key = int(ts.timestamp())
+            by_ts[key] = Candle(
+                symbol=symbol,
+                ts=ts,
+                open=float(row["o"]),
+                high=float(row["h"]),
+                low=float(row["l"]),
+                close=float(row["c"]),
+                volume=float(row["v"]),
+            )
     after: Optional[str] = None
+    if by_ts:
+        oldest = min(by_ts)
+        after = str(int(oldest * 1000))  # continue older than seed
     source = "okx_usdtm_swap_proxy"
-    for _ in range(400):
+    for _ in range(600):
         url = (
             "https://www.okx.com/api/v5/market/history-candles"
             f"?instId={urllib.parse.quote(inst)}&bar=5m&limit=300"
