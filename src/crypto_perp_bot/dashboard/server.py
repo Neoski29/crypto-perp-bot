@@ -17,6 +17,9 @@ from urllib.parse import parse_qs, urlparse
 
 from crypto_perp_bot.dashboard.chart import build_chart_payload, parse_chart_query
 
+# Bump this string on each dashboard ship so screenshots prove the build.
+DASHBOARD_VERSION = "paper-dashboard v0.1.3"
+
 
 def _bot():
     os.environ.setdefault("EXECUTION_MODE", "paper")
@@ -51,6 +54,7 @@ def _snapshot() -> dict[str, Any]:
         "pause_reason": st.get("halt_reason") or "",
         "mode": st.get("execution_mode") or "paper",
         "db_path": str(bot.store.db_path),
+        "dashboard_version": DASHBOARD_VERSION,
     }
 
 
@@ -181,7 +185,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Paper Trading</title>
+<title>Paper Trading · {{DASHBOARD_VERSION}}</title>
 <style>
   :root {
     --bg:#0b1220; --card:#152035; --line:#243352; --fg:#f2f6fc; --muted:#9aa8c0;
@@ -203,6 +207,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   }
   .badge.paper { background:#12344a; color:var(--paper); border-color:#1f5f82; }
   .badge.lock { background:#3a2f12; color:var(--lock); border-color:#7a5b16; }
+  .badge.ver { background:#152035; color:var(--muted); border-color:var(--line); }
   .hero {
     background:var(--card); border:1px solid var(--line); border-radius:20px;
     padding:26px 24px; margin-bottom:16px;
@@ -268,6 +273,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   <div class="badges">
     <span class="badge paper">PAPER</span>
     <span class="badge lock">LIVE LOCKED</span>
+    <span class="badge ver" id="dashVer">{{DASHBOARD_VERSION}}</span>
   </div>
 
   <div class="banner" id="pausedBanner">Paused — new trades are stopped</div>
@@ -685,7 +691,7 @@ tick(); setInterval(tick, 2000);
 </script>
 </body>
 </html>
-"""
+""".replace("{{DASHBOARD_VERSION}}", DASHBOARD_VERSION)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -713,7 +719,18 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
             return
         if path == "/api/health":
-            self._send(200, b'{"ok":true,"paper":true,"live_locked":true}', "application/json")
+            self._send(
+                200,
+                json.dumps(
+                    {
+                        "ok": True,
+                        "paper": True,
+                        "live_locked": True,
+                        "dashboard_version": DASHBOARD_VERSION,
+                    }
+                ).encode("utf-8"),
+                "application/json",
+            )
             return
         if path == "/api/chart":
             try:

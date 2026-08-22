@@ -19,7 +19,12 @@ from crypto_perp_bot.dashboard.chart import (
     resolve_klines_for_trade,
     source_label,
 )
-from crypto_perp_bot.dashboard.server import _Handler, _INDEX_HTML, seed_demo
+from crypto_perp_bot.dashboard.server import (
+    DASHBOARD_VERSION,
+    _Handler,
+    _INDEX_HTML,
+    seed_demo,
+)
 
 
 @pytest.fixture
@@ -47,6 +52,9 @@ def test_html_keeps_paper_controls_and_chart():
     assert "/api/exit" in html
     assert "place_order" not in html
     assert "LIVE LOCKED" in html
+    assert DASHBOARD_VERSION == "paper-dashboard v0.1.3"
+    assert DASHBOARD_VERSION in html
+    assert "{{DASHBOARD_VERSION}}" not in html
 
 
 def test_synthetic_candles_hit_entry_and_finish():
@@ -207,9 +215,11 @@ def test_handler_chart_and_blocked_live_routes(paper_db, monkeypatch):
         health = json.loads(urlopen(base + "/api/health", timeout=5).read())
         assert health["paper"] is True
         assert health["live_locked"] is True
+        assert health["dashboard_version"] == DASHBOARD_VERSION
 
         snap = json.loads(urlopen(base + "/api/snapshot", timeout=8).read())
         assert snap["paper"] is True
+        assert snap["dashboard_version"] == DASHBOARD_VERSION
         assert snap["open_trades"]
         assert snap["recent_fills"]
         assert "id" in snap["recent_fills"][0]
