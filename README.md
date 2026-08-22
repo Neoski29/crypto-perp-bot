@@ -63,8 +63,22 @@ python -m crypto_perp_bot.cli.main sim --bars 500 --seed 7
 Summary JSON includes `equity_start` / `equity_end`, `pnl_total`, closed trade count,
 `win_rate`, `expectancy_after_fees` (mean PnL/trade), `max_drawdown` ($ and %), and `sharpe_stub`.
 Max DD is measured from the per-bar equity curve during the run. Live orders stay blocked.
-Default flattens open positions at end (`--no-flatten` to keep them in-process).
+Default flattens open positions at end (`--no-flatten` to leave them open).
+Open positions and strategy trail / `effective_stop` state are **persisted in SQLite**
+and reloaded on bot startup, so a long-running or interrupted paper path can resume
+with the same stops (never widen after restart). Batch `paper-run` still flattens by
+default for clean sim summaries; use `--no-flatten` when you need overnight honesty.
 **Note:** the paper feed is a random walk — not a real edge backtest.
+
+
+## Open position persistence (paper)
+
+SQLite `open_positions` stores each paper position (symbol, side, size/legs, entry,
+stop/trail, leverage, fees context, add/original size meta) plus strategy `_live`
+trail fields (`effective_stop`, `bars_open`, `stop_distance`, setup, R-trail mults).
+On startup, `PerpBot` reloads into `PaperMatcher` and restores strategy trail state so
+paper-gate days are not silently flattened by a process restart. Stops still obey
+never-widen after reload.
 
 ## Reading `status` Sharpe stub
 
@@ -129,7 +143,7 @@ strategy_adapter/ StrategyAdapter + VwapFundingStrategy `vwap_funding_ab` (Setup
 risk_engine/      all hard gates
 execution/        PaperMatcher + MexcClientStub
 learning_loop/    30 closes OR 3 days; one variable; reject risk-weaken
-persistence/      SQLite
+persistence/      SQLite (closed trades, learning, open positions + trail `_live`)
 kill_switch/      flatten + halt + revoke stub
 cli/              status / scan / smoke / paper-run / sim / kill
 ```

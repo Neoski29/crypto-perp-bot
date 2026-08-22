@@ -12,7 +12,7 @@ from crypto_perp_bot.learning_loop.loop import LearningLoop
 from crypto_perp_bot.market_data.feed import PaperFeed, select_universe, passes_universe_gates
 from crypto_perp_bot.metrics.report import expectancy, max_drawdown, win_rate
 from crypto_perp_bot.metrics.sharpe import sharpe_stub
-from crypto_perp_bot.models import IntentAction, Side
+from crypto_perp_bot.models import IntentAction, Position, PositionLeg, Side
 from crypto_perp_bot.persistence.store import Store
 from crypto_perp_bot.risk_engine.engine import RiskEngine
 from crypto_perp_bot.strategy_adapter.vwap_funding import VwapFundingStrategy
@@ -77,6 +77,8 @@ class PerpBot:
         self.day_start_equity = self.store.get_float("day_start_equity", eq)
         self._sim_bars_done = self.store.get_int("sim_bars_done", 0)
         self._open_entry_fees: dict[str, float] = {}
+        # Restore open paper positions + strategy trail/_live so gate days stay honest
+        self._reload_open_positions()
 
     def persist_runtime(self) -> None:
         self.store.set_meta("equity", str(self.equity))
@@ -86,6 +88,151 @@ class PerpBot:
         self.store.set_meta("halt_reason", self.kill.halt_reason)
         self.store.set_meta("sim_bars_done", str(self._sim_bars_done))
         self.learning.save()
+        self._persist_open_positions()
+
+    @staticmethod
+    def _serialize_live(live: dict[str, Any]) -> dict[str, Any]:
+        """JSON-safe copy of strategy `_live` trail meta (never widen across restart)."""
+        out: dict[str, Any] = {}
+        for k, v in (live or {}).items():
+            if k == "side":
+                out[k] = v.value if isinstance(v, Side) else str(v)
+            elif isinstance(v, (str, int, float, bool)) or v is None:
+                out[k] = v
+            elif isinstance(v, dict):
+                nested: dict[str, Any] = {}
+                for sk, sv in v.items():
+                    if isinstance(sv, (str, int, float, bool)) or sv is None:
+                        nested[sk] = sv
+                    else:
+                        try:
+                            nested[sk] = float(sv)
+                        except (TypeError, ValueError):
+                            nested[sk] = str(sv)
+                out[k] = nested
+            else:
+                try:
+                    out[k] = float(v)
+                except (TypeError, ValueError):
+                    out[k] = str(v)
+        return out
+
+    def _position_to_row(self, symbol: str, pos: Position) -> dict[str, Any]:
+        legs = [
+            {
+                "entry_price": float(leg.entry_price),
+                "size": float(leg.size),
+                "stop_price": float(leg.stop_price),
+                "opened_at": leg.opened_at.isoformat() if leg.opened_at else None,
+            }
+            for leg in pos.legs
+        ]
+        live_raw = getattr(self.strategy, "_live", {}).get(symbol) or {}
+        return {
+            "symbol": symbol,
+            "side": pos.side.value,
+            "leverage": float(pos.leverage),
+            "trail_stop": None if pos.trail_stop is None else float(pos.trail_stop),
+            "profit_locked": bool(pos.profit_locked),
+            "add_count": int(pos.add_count),
+            "position_id": pos.position_id,
+            "opened_at": pos.opened_at.isoformat() if pos.opened_at else None,
+            "legs": legs,
+            "entry_fee": float(self._open_entry_fees.get(symbol, 0.0)),
+            "live": self._serialize_live(live_raw),
+        }
+
+    def _persist_open_positions(self) -> None:
+        rows = [
+            self._position_to_row(sym, pos)
+            for sym, pos in self.matcher.positions.items()
+        ]
+        self.store.replace_open_positions(rows)
+
+    def _reload_open_positions(self) -> None:
+        """Load SQLite open positions into PaperMatcher + strategy `_live` trail state."""
+        from datetime import datetime
+
+        rows = self.store.list_open_positions()
+        self.matcher.positions.clear()
+        self._open_entry_fees.clear()
+        live_map = getattr(self.strategy, "_live", None)
+        if live_map is None:
+            self.strategy._live = {}
+            live_map = self.strategy._live
+        else:
+            live_map.clear()
+
+        for row in rows:
+            legs: list[PositionLeg] = []
+            for leg in row.get("legs") or []:
+                opened = leg.get("opened_at")
+                opened_dt = None
+                if isinstance(opened, str) and opened:
+                    try:
+                        opened_dt = datetime.fromisoformat(opened)
+                    except ValueError:
+                        opened_dt = None
+                kwargs: dict[str, Any] = {
+                    "entry_price": float(leg["entry_price"]),
+                    "size": float(leg["size"]),
+                    "stop_price": float(leg["stop_price"]),
+                }
+                if opened_dt is not None:
+                    kwargs["opened_at"] = opened_dt
+                legs.append(PositionLeg(**kwargs))
+            if not legs:
+                continue
+            side = Side(row["side"])
+            pos_kwargs: dict[str, Any] = {
+                "symbol": row["symbol"],
+                "side": side,
+                "leverage": float(row["leverage"]),
+                "legs": legs,
+                "trail_stop": row.get("trail_stop"),
+                "profit_locked": bool(row.get("profit_locked")),
+                "add_count": int(row.get("add_count") or 0),
+            }
+            if row.get("position_id"):
+                pos_kwargs["position_id"] = row["position_id"]
+            opened_at = row.get("opened_at")
+            if isinstance(opened_at, str) and opened_at:
+                try:
+                    pos_kwargs["opened_at"] = datetime.fromisoformat(opened_at)
+                except ValueError:
+                    pass
+            pos = Position(**pos_kwargs)
+            # Ensure trail_stop is set so effective_stop never falls back wider
+            if pos.trail_stop is None:
+                pos.trail_stop = float(
+                    (row.get("live") or {}).get("effective_stop")
+                    or pos.effective_stop
+                )
+            self.matcher.positions[row["symbol"]] = pos
+            fee = float(row.get("entry_fee") or 0.0)
+            if fee:
+                self._open_entry_fees[row["symbol"]] = fee
+            live = dict(row.get("live") or {})
+            if "side" in live:
+                try:
+                    live["side"] = Side(str(live["side"]))
+                except ValueError:
+                    live["side"] = side
+            else:
+                live["side"] = side
+            # Keep matcher trail and strategy effective_stop aligned (tighter wins)
+            if live.get("effective_stop") is None and pos.trail_stop is not None:
+                live["effective_stop"] = float(pos.trail_stop)
+            elif pos.trail_stop is not None and live.get("effective_stop") is not None:
+                eff = float(live["effective_stop"])
+                ts = float(pos.trail_stop)
+                if side == Side.LONG:
+                    tight = max(eff, ts)
+                else:
+                    tight = min(eff, ts)
+                live["effective_stop"] = tight
+                pos.trail_stop = tight
+            live_map[row["symbol"]] = live
 
     def _open_positions_summary(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
