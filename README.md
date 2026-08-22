@@ -12,7 +12,7 @@ Paper-first **USDT-M perpetual** daytrading/scalping bot.
 4. `perp-bot dashboard` → opens **http://127.0.0.1:8787**
 
 One screen: big **Account value** + **Profit today**, **PAPER** / **LIVE LOCKED**, open trades, recent fills.
-If empty, tap **Start demo paper**. No live trading.
+If empty, tap **Start demo paper**. Tap an open trade or recent fill for an in-app candle chart (entry mark, current price, that trade’s P&L). Public 5-minute candles when they match the paper fill (source is labeled); demo trades still chart if the market feed is offline. Pause / Exit stay paper-only. Transfer to wallet stays disabled. No live trading.
 
 ## Stretch metrics vs risk
 

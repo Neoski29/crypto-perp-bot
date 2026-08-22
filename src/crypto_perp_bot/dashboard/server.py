@@ -13,7 +13,9 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
+
+from crypto_perp_bot.dashboard.chart import build_chart_payload, parse_chart_query
 
 
 def _bot():
@@ -78,6 +80,8 @@ def seed_demo() -> dict[str, Any]:
     eq = 1000.0
     for i, (sym, side, entry, exit_, size, pnl, fees) in enumerate(demo):
         eq += pnl - fees
+        opened = now - timedelta(hours=8 - i)
+        closed = now - timedelta(hours=6 - i)
         store.record_closed_trade(
             {
                 "symbol": sym,
@@ -88,8 +92,8 @@ def seed_demo() -> dict[str, Any]:
                 "pnl": pnl - fees,  # net after fees already mixed; keep simple
                 "fees": fees,
                 "leverage": 3.0,
-                "closed_at": (now - timedelta(hours=6 - i)).isoformat(),
-                "meta": {"demo": True},
+                "closed_at": closed.isoformat(),
+                "meta": {"demo": True, "opened_at": opened.isoformat()},
             }
         )
     store.set_meta("equity", f"{eq:.4f}")
@@ -208,6 +212,30 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:15px; }
   th { text-align:left; color:var(--muted); font-weight:650; font-size:12px; padding:0 0 8px; }
   td { padding:10px 0; border-top:1px solid var(--line); }
+  .clickable { cursor:pointer; }
+  .clickable:hover { background:#1a2b44; }
+  tr.clickable td:first-child { border-radius:8px 0 0 8px; }
+  tr.clickable td:last-child { border-radius:0 8px 8px 0; }
+  .openRow {
+    padding:10px 8px; border-top:1px solid var(--line); border-radius:10px;
+  }
+  .openRow:first-child { border-top:0; }
+  .tapHint { color:var(--muted); font-size:12px; font-weight:600; margin:-4px 0 8px; }
+  .modal {
+    display:none; position:fixed; inset:0; z-index:20;
+    background:rgba(6,10,18,.72); padding:18px; overflow:auto;
+  }
+  .modal.show { display:block; }
+  .modal-card {
+    max-width:820px; margin:24px auto; background:var(--card);
+    border:1px solid var(--line); border-radius:18px; padding:18px 18px 16px;
+  }
+  .modal-head { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; }
+  .modal-head h2 { margin:4px 0 0; font-size:22px; }
+  #chartBox { width:100%; height:320px; margin:12px 0 8px; }
+  #chartBox canvas { height:320px; }
+  .chartPnl { font-size:28px; font-weight:800; font-variant-numeric:tabular-nums; margin:8px 0 4px; }
+  .chartMeta { color:var(--muted); font-size:14px; }
   .empty { color:var(--muted); padding:6px 0; }
   .row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin:16px 0 4px; }
   button {
@@ -245,6 +273,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 
   <div class="card">
     <h2>Open trades</h2>
+    <div class="tapHint">Tap a trade to open its candle chart</div>
     <div id="opens"><div class="empty">None right now</div></div>
   </div>
 
@@ -255,10 +284,27 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 
   <div class="card">
     <h2>Recent fills</h2>
+    <div class="tapHint">Tap a fill to see entry, price now, and that trade’s profit</div>
     <table>
       <thead><tr><th>When</th><th>Coin</th><th>Buy / sell</th><th>Profit</th></tr></thead>
       <tbody id="fills"></tbody>
     </table>
+  </div>
+
+  <div class="modal" id="chartModal" role="dialog" aria-modal="true" aria-labelledby="chartTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="label" id="chartKind">Paper trade</div>
+          <h2 id="chartTitle">—</h2>
+        </div>
+        <button id="chartClose" type="button" class="ghost">Close chart</button>
+      </div>
+      <div class="chartPnl" id="chartPnl">—</div>
+      <div class="chartMeta" id="chartMeta">—</div>
+      <div id="chartBox"></div>
+      <div class="hint" id="chartSource">Paper only · live trading stays off</div>
+    </div>
   </div>
 
   <div class="row">
@@ -281,6 +327,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 
   <footer>Fake money only · live trading stays off · local on your Mac</footer>
 </div>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 <script>
 function money(n){
   if(n==null||Number.isNaN(n)) return '—';
@@ -331,14 +378,18 @@ function render(d){
   else box.innerHTML = opens.map(o=>{
     const up=Number(o.upnl||0);
     const sym=o.symbol||'';
-    return `<div style="padding:10px 0;border-top:1px solid #243352">
-      <strong>${sym}</strong> · ${sideLabel(o.side)}<br/>
+    return `<div class="openRow clickable" data-kind="open" data-symbol="${sym}" role="button" tabindex="0">
+      <strong>${sym}</strong> · ${sideLabel(o.side)} · tap for chart<br/>
       Open profit: <span class="${cls(up)}">$${money(up)}</span>
       <button type="button" class="ghost exitOne" data-sym="${sym}" style="margin-left:10px;padding:8px 10px;font-size:13px">Exit this trade</button>
     </div>`;
   }).join('');
   box.querySelectorAll('.exitOne').forEach(btn=>{
-    btn.onclick=()=>exitOne(btn.getAttribute('data-sym'));
+    btn.onclick=(ev)=>{ ev.stopPropagation(); exitOne(btn.getAttribute('data-sym')); };
+  });
+  box.querySelectorAll('.clickable').forEach(el=>{
+    el.onclick=()=>openChart({kind:'open', symbol:el.getAttribute('data-symbol')});
+    el.onkeydown=(ev)=>{ if(ev.key==='Enter'||ev.key===' '){ ev.preventDefault(); openChart({kind:'open', symbol:el.getAttribute('data-symbol')}); } };
   });
 
   const fills=d.recent_fills||[];
@@ -349,16 +400,208 @@ function render(d){
     tb.innerHTML = fills.map(f=>{
       const pnl=Number(f.pnl||0);
       const when=(f.closed_at||'').replace('T',' ').slice(0,16);
-      return `<tr><td>${when}</td><td>${f.symbol||''}</td><td>${sideLabel(f.side)}</td>
+      const id=f.id!=null?String(f.id):'';
+      return `<tr class="clickable" data-kind="closed" data-symbol="${f.symbol||''}" data-id="${id}" data-closed="${f.closed_at||''}">
+        <td>${when}</td><td>${f.symbol||''}</td><td>${sideLabel(f.side)}</td>
         <td class="${cls(pnl)}">$${money(pnl)}</td></tr>`;
     }).join('');
+    tb.querySelectorAll('.clickable').forEach(el=>{
+      el.onclick=()=>openChart({
+        kind:'closed',
+        symbol:el.getAttribute('data-symbol'),
+        id:el.getAttribute('data-id'),
+        closed_at:el.getAttribute('data-closed')
+      });
+    });
   }
   drawCurve(d.equity_curve||[]);
   document.getElementById('msg').textContent = 'Updated '+new Date().toLocaleTimeString();
 }
+let chartWant=null;
+let chartApi=null;
+let candleSeries=null;
+let entryLine=null;
+let nowLine=null;
+
+function closeChart(){
+  chartWant=null;
+  document.getElementById('chartModal').classList.remove('show');
+}
+function openChart(spec){
+  chartWant=spec;
+  document.getElementById('chartModal').classList.add('show');
+  document.getElementById('chartTitle').textContent = (spec.symbol||'')+' chart';
+  document.getElementById('chartPnl').textContent = 'Loading…';
+  document.getElementById('chartMeta').textContent = 'Paper trade · fake money only';
+  refreshChart();
+}
+function drawCanvasCandles(j){
+  const box=document.getElementById('chartBox');
+  box.innerHTML='';
+  const c=document.createElement('canvas');
+  c.id='chartCanvas';
+  box.appendChild(c);
+  const dpr=window.devicePixelRatio||1;
+  const w=box.clientWidth||640, h=320;
+  c.width=w*dpr; c.height=h*dpr; c.style.width=w+'px'; c.style.height=h+'px';
+  const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+  const rows=j.candles||[];
+  ctx.clearRect(0,0,w,h);
+  if(!rows.length){
+    ctx.fillStyle='#9aa8c0'; ctx.font='14px sans-serif';
+    ctx.fillText('No candles for this paper trade', 8, 28);
+    return;
+  }
+  const pad=18;
+  const prices=[j.entry_line,j.current_line].filter(v=>v>0);
+  rows.forEach(r=>{ prices.push(r.high,r.low); });
+  const min=Math.min(...prices), max=Math.max(...prices);
+  const sx=i=> pad + (i/Math.max(rows.length-1,1))*(w-pad*2);
+  const sy=v=> h-pad - ((v-min)/Math.max(max-min,1e-9))*(h-pad*2);
+  const bw=Math.max(2, (w-pad*2)/rows.length*0.7);
+  rows.forEach((r,i)=>{
+    const x=sx(i), up=r.close>=r.open;
+    ctx.strokeStyle=up?'#2fdd9a':'#ff6b7a';
+    ctx.beginPath(); ctx.moveTo(x, sy(r.high)); ctx.lineTo(x, sy(r.low)); ctx.stroke();
+    ctx.fillStyle=up?'#2fdd9a':'#ff6b7a';
+    const y1=sy(r.open), y2=sy(r.close);
+    ctx.fillRect(x-bw/2, Math.min(y1,y2), bw, Math.max(2, Math.abs(y2-y1)));
+  });
+  function hline(price, color, label){
+    if(!(price>0)) return;
+    const y=sy(price);
+    ctx.strokeStyle=color; ctx.setLineDash([5,4]);
+    ctx.beginPath(); ctx.moveTo(pad,y); ctx.lineTo(w-pad,y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle=color; ctx.font='12px sans-serif';
+    ctx.fillText(label, pad+4, y-4);
+  }
+  hline(j.entry_line,'#5ec8ff','Entry');
+  hline(j.current_line,'#ffc857','Now');
+  const mk=(j.markers||[])[0];
+  if(mk){
+    let idx=0;
+    rows.forEach((r,i)=>{ if(r.time<=mk.time) idx=i; });
+    const x=sx(idx), y=sy(j.entry_line||rows[idx].close);
+    ctx.fillStyle='#5ec8ff';
+    ctx.beginPath();
+    if((j.side||'')==='short'){
+      ctx.moveTo(x, y-10); ctx.lineTo(x-6, y); ctx.lineTo(x+6, y);
+    } else {
+      ctx.moveTo(x, y+10); ctx.lineTo(x-6, y); ctx.lineTo(x+6, y);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.arc(x,y,3.2,0,Math.PI*2); ctx.fill();
+  }
+}
+function paintChart(j){
+  const box=document.getElementById('chartBox');
+  const data=(j.candles||[]).map(r=>({
+    time: r.time, open:r.open, high:r.high, low:r.low, close:r.close
+  }));
+  if(window.LightweightCharts && box){
+    if(!chartApi){
+      box.innerHTML='';
+      chartApi=LightweightCharts.createChart(box,{
+        width: box.clientWidth||640,
+        height:320,
+        layout:{ background:{ color:'#152035' }, textColor:'#9aa8c0' },
+        grid:{ vertLines:{ color:'#243352' }, horzLines:{ color:'#243352' } },
+        rightPriceScale:{ borderColor:'#243352' },
+        timeScale:{ borderColor:'#243352', timeVisible:true },
+        crosshair:{ mode:0 }
+      });
+      candleSeries=chartApi.addCandlestickSeries({
+        upColor:'#2fdd9a', downColor:'#ff6b7a', borderVisible:false,
+        wickUpColor:'#2fdd9a', wickDownColor:'#ff6b7a'
+      });
+    }
+    candleSeries.setData(data);
+    if(entryLine){ candleSeries.removePriceLine(entryLine); entryLine=null; }
+    if(nowLine){ candleSeries.removePriceLine(nowLine); nowLine=null; }
+    if(j.entry_line>0){
+      entryLine=candleSeries.createPriceLine({
+        price:j.entry_line, color:'#5ec8ff', lineWidth:1,
+        lineStyle:LightweightCharts.LineStyle.Dashed,
+        axisLabelVisible:true, title:'Entry'
+      });
+    }
+    if(j.current_line>0){
+      nowLine=candleSeries.createPriceLine({
+        price:j.current_line, color:'#ffc857', lineWidth:1,
+        lineStyle:LightweightCharts.LineStyle.Dotted,
+        axisLabelVisible:true, title:'Now'
+      });
+    }
+    if(j.markers) candleSeries.setMarkers(j.markers);
+    const prices=[j.entry_line,j.current_line].filter(v=>v>0);
+    if(prices.length && candleSeries.applyOptions){
+      candleSeries.applyOptions({
+        autoscaleInfoProvider: orig=>{
+          const res=orig();
+          if(!res||!res.priceRange) return res;
+          res.priceRange.minValue=Math.min(res.priceRange.minValue, ...prices);
+          res.priceRange.maxValue=Math.max(res.priceRange.maxValue, ...prices);
+          return res;
+        }
+      });
+    }
+    chartApi.timeScale().fitContent();
+  } else {
+    chartApi=null; candleSeries=null; entryLine=null; nowLine=null;
+    drawCanvasCandles(j);
+  }
+}
+function fillChartHeader(j){
+  const open=j.kind==='open';
+  document.getElementById('chartKind').textContent = open ? 'Open paper trade' : 'Recent paper fill';
+  document.getElementById('chartTitle').textContent = (j.symbol||'')+' · '+sideLabel(j.side);
+  const pnl=Number(j.pnl||0);
+  const pel=document.getElementById('chartPnl');
+  pel.textContent = (open?'Open profit ':'Closed profit ')+(pnl>0?'+':'')+'$'+money(pnl);
+  pel.className = 'chartPnl '+cls(pnl);
+  document.getElementById('chartMeta').textContent =
+    'Entry $'+money(j.entry)+'  ·  Now $'+money(j.current_price)+
+    (j.exit!=null?'  ·  Exit $'+money(j.exit):'');
+  document.getElementById('chartSource').textContent =
+    (j.source_label||'Candles')+' · paper only · live stays locked';
+}
+async function refreshChart(){
+  if(!chartWant) return;
+  const q=new URLSearchParams();
+  q.set('kind', chartWant.kind||'open');
+  if(chartWant.symbol) q.set('symbol', chartWant.symbol);
+  if(chartWant.id) q.set('id', chartWant.id);
+  if(chartWant.closed_at) q.set('closed_at', chartWant.closed_at);
+  try{
+    const r=await fetch('/api/chart?'+q.toString());
+    const j=await r.json();
+    if(j.error){
+      document.getElementById('chartPnl').textContent = j.error;
+      return;
+    }
+    fillChartHeader(j);
+    paintChart(j);
+  }catch(e){
+    document.getElementById('chartPnl').textContent = 'Chart waiting for server…';
+  }
+}
+document.getElementById('chartClose').onclick = closeChart;
+document.getElementById('chartModal').onclick = (ev)=>{
+  if(ev.target.id==='chartModal') closeChart();
+};
+document.addEventListener('keydown', (ev)=>{ if(ev.key==='Escape') closeChart(); });
+window.addEventListener('resize', ()=>{
+  if(chartApi && chartWant){
+    const box=document.getElementById('chartBox');
+    chartApi.applyOptions({ width: box.clientWidth||640 });
+  }
+});
+
 async function tick(){
   try{
     const r=await fetch('/api/snapshot'); render(await r.json());
+    if(chartWant) refreshChart();
   }catch(e){ document.getElementById('msg').textContent='Waiting for server…'; }
 }
 async function post(url, body){
@@ -426,6 +669,26 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/health":
             self._send(200, b'{"ok":true,"paper":true,"live_locked":true}', "application/json")
+            return
+        if path == "/api/chart":
+            try:
+                qs = parse_qs(urlparse(self.path).query)
+                args = parse_chart_query(qs)
+                payload = build_chart_payload(
+                    _bot(),
+                    symbol=args["symbol"],
+                    kind=args["kind"],
+                    trade_id=args["trade_id"],
+                    closed_at=args["closed_at"],
+                )
+                code = 400 if payload.get("error") else 200
+                self._send(
+                    code,
+                    json.dumps(payload, default=str).encode("utf-8"),
+                    "application/json",
+                )
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
             return
         self._send(404, b"not found", "text/plain")
 
