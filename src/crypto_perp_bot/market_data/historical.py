@@ -547,7 +547,7 @@ def load_symbol_history(
     *,
     days: float = 90.0,
     cache_dir: Optional[Path] = None,
-    prefer: str = "mexc",
+    prefer: str = "okx",
 ) -> SymbolHistory:
     """Load 5m OHLCV + funding for one symbol. Labels source honestly."""
     cache_dir = cache_dir or default_cache_dir()
@@ -556,13 +556,15 @@ def load_symbol_history(
     source = "none"
     # Prefer MEXC public contract REST per product spec; fall back Binance then OKX.
     # Always label `source` in reports.
+    # This box: Binance 451, Bybit 403, MEXC contract flaky — prefer OKX SWAP
+    # prefetch (okx_{SYM}_5m.json) via fetch_okx_swap_klines.
     order = []
     if prefer == "binance":
-        order = ["binance", "mexc", "okx"]
-    elif prefer == "okx":
+        order = ["okx", "binance", "mexc"]
+    elif prefer == "mexc":
         order = ["okx", "mexc", "binance"]
     else:
-        order = ["mexc", "binance", "okx"]
+        order = ["okx", "mexc", "binance"]
 
     for name in order:
         try:
@@ -596,17 +598,17 @@ def load_symbol_history(
     funding: list[FundingStamp] = []
     funding_source = "none"
     try:
-        funding, funding_source = fetch_mexc_funding_history(
+        funding, funding_source = _fetch_okx_funding(
             symbol, days=days, cache_dir=cache_dir
         )
     except Exception as exc:  # noqa: BLE001
-        errors.append(f"funding_mexc: {exc}")
+        errors.append(f"funding_okx: {exc}")
         try:
-            funding, funding_source = _fetch_okx_funding(
+            funding, funding_source = fetch_mexc_funding_history(
                 symbol, days=days, cache_dir=cache_dir
             )
         except Exception as exc2:  # noqa: BLE001
-            errors.append(f"funding_okx: {exc2}")
+            errors.append(f"funding_mexc: {exc2}")
 
     hist = SymbolHistory(
         symbol=symbol,
