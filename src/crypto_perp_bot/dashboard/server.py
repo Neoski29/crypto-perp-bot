@@ -158,10 +158,14 @@ def exit_position(symbol: str | None = None) -> dict[str, Any]:
     symbols = [symbol] if symbol else list(bot.matcher.positions.keys())
     closed = []
     for sym in symbols:
-        if sym not in bot.matcher.positions:
+        pos = bot.matcher.positions.get(sym)
+        if pos is None:
             continue
         book = bot.feed.snapshot(sym)
-        trade = bot._realize_close(sym, book, meta={"reason": "dashboard_exit"})
+        meta = {"reason": "dashboard_exit"}
+        if pos.opened_at:
+            meta["opened_at"] = pos.opened_at.isoformat()
+        trade = bot._realize_close(sym, book, meta=meta)
         if trade:
             closed.append({"symbol": sym, "pnl": trade.get("pnl")})
     bot.persist_runtime()
@@ -308,6 +312,10 @@ _INDEX_HTML = r"""<!DOCTYPE html>
       <div class="chartMeta" id="chartMeta">—</div>
       <div id="chartBox"></div>
       <div class="hint" id="chartSource">Paper only · live trading stays off</div>
+      <div class="row" id="chartExitRow" style="display:none;margin:8px 0 0">
+        <button id="chartExit" type="button">Exit this trade</button>
+        <span class="hint">Closes this paper trade only</span>
+      </div>
     </div>
   </div>
 
@@ -431,6 +439,10 @@ let nowLine=null;
 function closeChart(){
   chartWant=null;
   document.getElementById('chartModal').classList.remove('show');
+  document.getElementById('chartExitRow').style.display='none';
+}
+function showChartExit(on){
+  document.getElementById('chartExitRow').style.display = on ? 'flex' : 'none';
 }
 function openChart(spec){
   chartWant=spec;
@@ -438,6 +450,7 @@ function openChart(spec){
   document.getElementById('chartTitle').textContent = (spec.symbol||'')+' chart';
   document.getElementById('chartPnl').textContent = 'Loading…';
   document.getElementById('chartMeta').textContent = 'Paper trade · fake money only';
+  showChartExit((spec.kind||'')==='open');
   refreshChart();
 }
 function drawCanvasCandles(j){
@@ -579,6 +592,7 @@ function fillChartHeader(j){
     : ('Entry $'+money(j.entry)+'  ·  Exit $'+money(j.exit));
   document.getElementById('chartSource').textContent =
     (j.source_label||'Candles')+' · paper only · live stays locked';
+  showChartExit(open);
 }
 async function refreshChart(){
   if(!chartWant) return;
@@ -650,6 +664,23 @@ async function exitOne(sym){
   document.getElementById('msg').textContent = j.note||('Closed '+sym);
   tick();
 }
+async function exitFromChart(){
+  const spec=chartWant;
+  if(!spec || spec.kind!=='open' || !spec.symbol) return;
+  if(!confirm('Close this PAPER trade ('+spec.symbol+') now?')) return;
+  const btn=document.getElementById('chartExit');
+  btn.disabled=true;
+  try{
+    const j=await post('/api/exit',{symbol:spec.symbol});
+    document.getElementById('msg').textContent = j.note||('Closed '+spec.symbol);
+    chartWant={kind:'closed', symbol:spec.symbol};
+    showChartExit(false);
+    await tick();
+  }finally{
+    btn.disabled=false;
+  }
+}
+document.getElementById('chartExit').onclick = exitFromChart;
 tick(); setInterval(tick, 2000);
 </script>
 </body>

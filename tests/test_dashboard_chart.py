@@ -40,7 +40,11 @@ def test_html_keeps_paper_controls_and_chart():
     assert "lightweight-charts" in html
     assert "Tap a trade to open its candle chart" in html
     assert "entry and exit" in html
+    assert 'id="chartExit"' in html
+    assert "Closes this paper trade only" in html
+    assert 'id="chartExitRow" style="display:none' in html
     assert "/api/chart" in html
+    assert "/api/exit" in html
     assert "place_order" not in html
     assert "LIVE LOCKED" in html
 
@@ -231,6 +235,32 @@ def test_handler_chart_and_blocked_live_routes(paper_db, monkeypatch):
         page = urlopen(base + "/", timeout=5).read().decode("utf-8")
         assert "Start demo paper" in page
         assert "lightweight-charts" in page
+        assert 'id="chartExit"' in page
+
+        req_exit = Request(
+            base + "/api/exit",
+            data=json.dumps({"symbol": "BTCUSDT"}).encode(),
+            method="POST",
+        )
+        req_exit.add_header("Content-Type", "application/json")
+        exited = json.loads(urlopen(req_exit, timeout=8).read())
+        assert exited.get("ok") is True
+        assert any(c.get("symbol") == "BTCUSDT" for c in (exited.get("closed") or []))
+
+        snap2 = json.loads(urlopen(base + "/api/snapshot", timeout=8).read())
+        assert not any(
+            (o.get("symbol") or "").upper() == "BTCUSDT"
+            for o in (snap2.get("open_trades") or [])
+        )
+        after = json.loads(
+            urlopen(
+                base + "/api/chart?" + urlencode({"kind": "closed", "symbol": "BTCUSDT"}),
+                timeout=12,
+            ).read()
+        )
+        assert after["kind"] == "closed"
+        assert [m["text"] for m in after["markers"]] == ["Entry", "Exit"]
+        assert after["exit_line"]
 
         for path in ("/api/place_order", "/api/transfer", "/api/unlock-live"):
             req = Request(base + path, data=b"{}", method="POST")
