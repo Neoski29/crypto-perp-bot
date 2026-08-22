@@ -93,7 +93,11 @@ def seed_demo() -> dict[str, Any]:
                 "fees": fees,
                 "leverage": 3.0,
                 "closed_at": closed.isoformat(),
-                "meta": {"demo": True, "opened_at": opened.isoformat()},
+                "meta": {
+                    "demo": True,
+                    "opened_at": opened.isoformat(),
+                    "exited_at": closed.isoformat(),
+                },
             }
         )
     store.set_meta("equity", f"{eq:.4f}")
@@ -284,7 +288,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 
   <div class="card">
     <h2>Recent fills</h2>
-    <div class="tapHint">Tap a fill to see entry, price now, and that trade’s profit</div>
+    <div class="tapHint">Tap a fill to see entry and exit on its candle chart</div>
     <table>
       <thead><tr><th>When</th><th>Coin</th><th>Buy / sell</th><th>Profit</th></tr></thead>
       <tbody id="fills"></tbody>
@@ -421,6 +425,7 @@ let chartWant=null;
 let chartApi=null;
 let candleSeries=null;
 let entryLine=null;
+let exitLine=null;
 let nowLine=null;
 
 function closeChart(){
@@ -453,7 +458,7 @@ function drawCanvasCandles(j){
     return;
   }
   const pad=18;
-  const prices=[j.entry_line,j.current_line].filter(v=>v>0);
+  const prices=[j.entry_line,j.exit_line,j.current_line].filter(v=>v>0);
   rows.forEach(r=>{ prices.push(r.high,r.low); });
   const min=Math.min(...prices), max=Math.max(...prices);
   const sx=i=> pad + (i/Math.max(rows.length-1,1))*(w-pad*2);
@@ -467,32 +472,33 @@ function drawCanvasCandles(j){
     const y1=sy(r.open), y2=sy(r.close);
     ctx.fillRect(x-bw/2, Math.min(y1,y2), bw, Math.max(2, Math.abs(y2-y1)));
   });
-  function hline(price, color, label){
+  function hline(price, color, label, dash){
     if(!(price>0)) return;
     const y=sy(price);
-    ctx.strokeStyle=color; ctx.setLineDash([5,4]);
+    ctx.strokeStyle=color; ctx.setLineDash(dash||[5,4]);
     ctx.beginPath(); ctx.moveTo(pad,y); ctx.lineTo(w-pad,y); ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle=color; ctx.font='12px sans-serif';
     ctx.fillText(label, pad+4, y-4);
   }
-  hline(j.entry_line,'#5ec8ff','Entry');
-  hline(j.current_line,'#ffc857','Now');
-  const mk=(j.markers||[])[0];
-  if(mk){
+  hline(j.entry_line,'#5ec8ff','Entry',[5,4]);
+  if(j.exit_line>0) hline(j.exit_line,'#ff7a59','Exit',[0,0]);
+  else hline(j.current_line,'#ffc857','Now',[2,4]);
+  (j.markers||[]).forEach(mk=>{
     let idx=0;
     rows.forEach((r,i)=>{ if(r.time<=mk.time) idx=i; });
-    const x=sx(idx), y=sy(j.entry_line||rows[idx].close);
-    ctx.fillStyle='#5ec8ff';
+    const px=(mk.text==='Exit')?(j.exit_line||rows[idx].close):(j.entry_line||rows[idx].close);
+    const x=sx(idx), y=sy(px);
+    ctx.fillStyle=mk.color||'#5ec8ff';
     ctx.beginPath();
-    if((j.side||'')==='short'){
+    if(mk.shape==='arrowDown' || ((j.side||'')==='short' && mk.text!=='Exit') || (mk.text==='Exit' && (j.side||'')==='long')){
       ctx.moveTo(x, y-10); ctx.lineTo(x-6, y); ctx.lineTo(x+6, y);
     } else {
       ctx.moveTo(x, y+10); ctx.lineTo(x-6, y); ctx.lineTo(x+6, y);
     }
     ctx.closePath(); ctx.fill();
     ctx.beginPath(); ctx.arc(x,y,3.2,0,Math.PI*2); ctx.fill();
-  }
+  });
 }
 function paintChart(j){
   const box=document.getElementById('chartBox');
@@ -518,6 +524,7 @@ function paintChart(j){
     }
     candleSeries.setData(data);
     if(entryLine){ candleSeries.removePriceLine(entryLine); entryLine=null; }
+    if(exitLine){ candleSeries.removePriceLine(exitLine); exitLine=null; }
     if(nowLine){ candleSeries.removePriceLine(nowLine); nowLine=null; }
     if(j.entry_line>0){
       entryLine=candleSeries.createPriceLine({
@@ -526,7 +533,13 @@ function paintChart(j){
         axisLabelVisible:true, title:'Entry'
       });
     }
-    if(j.current_line>0){
+    if(j.exit_line>0){
+      exitLine=candleSeries.createPriceLine({
+        price:j.exit_line, color:'#ff7a59', lineWidth:2,
+        lineStyle:LightweightCharts.LineStyle.Solid,
+        axisLabelVisible:true, title:'Exit'
+      });
+    } else if(j.current_line>0){
       nowLine=candleSeries.createPriceLine({
         price:j.current_line, color:'#ffc857', lineWidth:1,
         lineStyle:LightweightCharts.LineStyle.Dotted,
@@ -534,7 +547,7 @@ function paintChart(j){
       });
     }
     if(j.markers) candleSeries.setMarkers(j.markers);
-    const prices=[j.entry_line,j.current_line].filter(v=>v>0);
+    const prices=[j.entry_line,j.exit_line,j.current_line].filter(v=>v>0);
     if(prices.length && candleSeries.applyOptions){
       candleSeries.applyOptions({
         autoscaleInfoProvider: orig=>{
@@ -548,7 +561,7 @@ function paintChart(j){
     }
     chartApi.timeScale().fitContent();
   } else {
-    chartApi=null; candleSeries=null; entryLine=null; nowLine=null;
+    chartApi=null; candleSeries=null; entryLine=null; exitLine=null; nowLine=null;
     drawCanvasCandles(j);
   }
 }
@@ -560,9 +573,10 @@ function fillChartHeader(j){
   const pel=document.getElementById('chartPnl');
   pel.textContent = (open?'Open profit ':'Closed profit ')+(pnl>0?'+':'')+'$'+money(pnl);
   pel.className = 'chartPnl '+cls(pnl);
-  document.getElementById('chartMeta').textContent =
-    'Entry $'+money(j.entry)+'  ·  Now $'+money(j.current_price)+
-    (j.exit!=null?'  ·  Exit $'+money(j.exit):'');
+  document.getElementById('chartMeta').textContent = open
+    ? ('Entry $'+money(j.entry)+'  ·  Now $'+money(j.current_price)+
+       '  ·  Exit mark appears when this trade is closed')
+    : ('Entry $'+money(j.entry)+'  ·  Exit $'+money(j.exit));
   document.getElementById('chartSource').textContent =
     (j.source_label||'Candles')+' · paper only · live stays locked';
 }

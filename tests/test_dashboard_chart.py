@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 import pytest
 
 from crypto_perp_bot.dashboard.chart import (
+    _floor_ts,
     build_chart_payload,
     build_synthetic_candles,
     fetch_public_klines,
@@ -38,6 +39,7 @@ def test_html_keeps_paper_controls_and_chart():
     assert "Coming when live is unlocked" in html
     assert "lightweight-charts" in html
     assert "Tap a trade to open its candle chart" in html
+    assert "entry and exit" in html
     assert "/api/chart" in html
     assert "place_order" not in html
     assert "LIVE LOCKED" in html
@@ -58,6 +60,19 @@ def test_synthetic_candles_hit_entry_and_finish():
     assert times == sorted(times)
     assert abs(rows[-1]["close"] - 66_200.0) < 1e-6
     assert any(r["low"] <= 66_000.0 <= r["high"] for r in rows)
+    exit_ts = 1_700_000_000 + 300 * 30
+    with_exit = build_synthetic_candles(
+        symbol="BTCUSDT",
+        entry=66_000.0,
+        end_price=66_200.0,
+        start_ts=1_700_000_000,
+        end_ts=1_700_000_000 + 300 * 40,
+        entry_ts=1_700_000_000 + 300 * 10,
+        exit_ts=exit_ts,
+        seed="demo",
+    )
+    bar = next(r for r in with_exit if r["time"] == _floor_ts(exit_ts))
+    assert bar["low"] <= 66_200.0 <= bar["high"]
 
 
 def test_seeded_open_and_closed_charts(paper_db):
@@ -88,8 +103,12 @@ def test_seeded_open_and_closed_charts(paper_db):
     assert "paper" in open_chart["source_label"].lower() or "demo" in open_chart["source_label"].lower()
     assert open_chart["markers"][0]["text"] == "Entry"
     assert open_chart["entry_line"] == pytest.approx(open_chart["entry"])
+    assert open_chart.get("exit_line") in (None, 0)
+    assert all(m.get("text") != "Exit" for m in open_chart["markers"])
 
     fills = bot.store.list_closed_trades(n=10)
+    assert fills[0]["closed_at"]
+    assert (fills[0].get("meta") or {}).get("exited_at")
     closed = build_chart_payload(
         bot,
         symbol=fills[0]["symbol"],
@@ -100,9 +119,17 @@ def test_seeded_open_and_closed_charts(paper_db):
     assert closed.get("error") is None
     assert closed["kind"] == "closed"
     assert closed["exit"] is not None
+    assert closed["exit_line"] == pytest.approx(float(fills[0]["exit"]))
+    assert closed["exit_time"]
+    assert closed["exit_time"] != closed["markers"][0]["time"]
+    labels = [m["text"] for m in closed["markers"]]
+    assert labels == ["Entry", "Exit"]
+    assert closed["markers"][1]["color"] != closed["markers"][0]["color"]
     assert closed["pnl"] == pytest.approx(float(fills[0]["pnl"]))
     assert len(closed["candles"]) >= 24
     assert closed["source"] == "demo_synthetic"
+    exit_bar = next(r for r in closed["candles"] if r["time"] == closed["exit_time"])
+    assert exit_bar["low"] <= closed["exit"] <= exit_bar["high"]
 
 
 def test_public_klines_used_when_prices_align(paper_db):
@@ -198,6 +225,8 @@ def test_handler_chart_and_blocked_live_routes(paper_db, monkeypatch):
         closed = json.loads(urlopen(base + "/api/chart?" + q2, timeout=12).read())
         assert closed["kind"] == "closed"
         assert closed["symbol"] == fill["symbol"]
+        assert closed["exit_line"] == pytest.approx(float(fill["exit"]))
+        assert [m["text"] for m in closed["markers"]] == ["Entry", "Exit"]
 
         page = urlopen(base + "/", timeout=5).read().decode("utf-8")
         assert "Start demo paper" in page

@@ -287,12 +287,18 @@ def build_synthetic_candles(
     start_ts: int,
     end_ts: int,
     entry_ts: int,
+    exit_ts: int | None = None,
     seed: str = "",
 ) -> list[dict[str, Any]]:
-    """Deterministic 5m walk that hits entry and finishes near end_price."""
+    """Deterministic 5m walk that hits entry and the exit (or finish) price."""
     start_ts = _floor_ts(start_ts)
     end_ts = max(_floor_ts(end_ts), start_ts + INTERVAL_SEC)
     entry_ts = _floor_ts(entry_ts)
+    exit_ts = _floor_ts(exit_ts) if exit_ts is not None else None
+    if exit_ts is not None:
+        exit_ts = min(max(exit_ts, start_ts), end_ts)
+        if exit_ts <= entry_ts:
+            exit_ts = min(entry_ts + INTERVAL_SEC, end_ts)
     n = max(24, int((end_ts - start_ts) / INTERVAL_SEC) + 1)
     n = min(n, 400)
     rng = random.Random(f"{symbol}|{entry}|{end_price}|{seed}")
@@ -303,7 +309,6 @@ def build_synthetic_candles(
     price = start_px
     for i in range(n):
         t = start_ts + i * INTERVAL_SEC
-        frac = i / max(n - 1, 1)
         # Guide toward entry until the entry bar, then toward the finish.
         if t <= entry_ts:
             span = max((entry_ts - start_ts) / INTERVAL_SEC, 1)
@@ -316,12 +321,16 @@ def build_synthetic_candles(
         c = guide + noise
         if t == entry_ts:
             c = float(entry)
+        if exit_ts is not None and t == exit_ts:
+            c = float(end_px)
         hi = max(o, c) + abs(rng.gauss(0.0, vol * 0.45))
         lo = min(o, c) - abs(rng.gauss(0.0, vol * 0.45))
-        # Keep entry visible on its bar.
         if t == entry_ts:
             hi = max(hi, float(entry))
             lo = min(lo, float(entry))
+        if exit_ts is not None and t == exit_ts:
+            hi = max(hi, float(end_px))
+            lo = min(lo, float(end_px))
         rows.append(
             {
                 "time": t,
@@ -333,7 +342,7 @@ def build_synthetic_candles(
             }
         )
         price = c
-    if rows:
+    if rows and exit_ts is None:
         rows[-1]["close"] = float(end_px)
         rows[-1]["high"] = max(rows[-1]["high"], float(end_px), float(rows[-1]["open"]))
         rows[-1]["low"] = min(rows[-1]["low"], float(end_px), float(rows[-1]["open"]))
@@ -382,6 +391,7 @@ def resolve_klines_for_trade(
     start_ts = _floor_ts(int((opened - timedelta(hours=4)).timestamp()))
     end_ts = _floor_ts(int((finish + timedelta(minutes=20)).timestamp()))
     entry_ts = _floor_ts(int(opened.timestamp()))
+    exit_ts = _floor_ts(int(closed_at.timestamp())) if closed_at is not None else None
     rows = build_synthetic_candles(
         symbol=symbol,
         entry=float(entry),
@@ -389,6 +399,7 @@ def resolve_klines_for_trade(
         start_ts=start_ts,
         end_ts=end_ts,
         entry_ts=entry_ts,
+        exit_ts=exit_ts,
         seed="demo" if demo else "paper",
     )
     _ = notes
@@ -492,12 +503,18 @@ def build_chart_payload(
         current = exit_px
         size = float(trade.get("size") or 0.0)
         pnl = float(trade.get("pnl") or 0.0)
-        closed = _parse_ts(trade.get("closed_at"))
         meta = trade.get("meta") or {}
+        closed = (
+            _parse_ts(trade.get("closed_at"))
+            or _parse_ts(meta.get("exited_at"))
+            or _parse_ts(meta.get("closed_at"))
+        )
         opened = _parse_ts(meta.get("opened_at"))
         demo = bool(meta.get("demo"))
         if opened is None and closed is not None:
-            opened = closed - timedelta(hours=3)
+            opened = closed - timedelta(hours=2)
+        if closed is None and opened is not None:
+            closed = opened + timedelta(hours=2)
 
     if opened is None:
         opened = _utcnow() - timedelta(hours=4)
@@ -512,17 +529,37 @@ def build_chart_payload(
         public_fetch=public_fetch,
     )
     last_close = float(rows[-1]["close"]) if rows else current
-    # Prefer the paper mark / exit for "now" so P&amp;L matches the trade list.
     now_price = current if current > 0 else last_close
-    entry_time = _floor_ts(int(opened.timestamp()))
-    if rows:
-        times = [int(r["time"]) for r in rows]
-        if entry_time < times[0]:
-            entry_time = times[0]
-        if entry_time > times[-1]:
-            entry_time = times[-1]
-    marker_shape = "arrowUp" if side == "long" else "arrowDown"
-    marker_pos = "belowBar" if side == "long" else "aboveBar"
+    entry_time = _clamp_bar_time(_floor_ts(int(opened.timestamp())), rows)
+    markers = [
+        {
+            "time": entry_time,
+            "position": "belowBar" if side == "long" else "aboveBar",
+            "shape": "arrowUp" if side == "long" else "arrowDown",
+            "color": "#5ec8ff",
+            "text": "Entry",
+        }
+    ]
+    exit_line = None
+    exit_time = None
+    if kind == "closed" and exit_px is not None and exit_px > 0:
+        if closed is None:
+            closed = opened + timedelta(hours=2)
+        exit_time = _clamp_bar_time(_floor_ts(int(closed.timestamp())), rows)
+        if exit_time == entry_time and rows:
+            later = [int(r["time"]) for r in rows if int(r["time"]) > entry_time]
+            if later:
+                exit_time = later[min(3, len(later) - 1)]
+        markers.append(
+            {
+                "time": exit_time,
+                "position": "aboveBar" if side == "long" else "belowBar",
+                "shape": "arrowDown" if side == "long" else "arrowUp",
+                "color": "#ff7a59",
+                "text": "Exit",
+            }
+        )
+        exit_line = round(float(exit_px), 6)
     payload = {
         "paper": True,
         "live_locked": True,
@@ -540,20 +577,31 @@ def build_chart_payload(
         "source": source,
         "source_label": source_label(source),
         "candles": rows,
-        "markers": [
-            {
-                "time": entry_time,
-                "position": marker_pos,
-                "shape": marker_shape,
-                "color": "#5ec8ff",
-                "text": "Entry",
-            }
-        ],
+        "markers": markers,
         "entry_line": round(float(entry), 6),
+        "exit_line": exit_line,
         "current_line": round(float(now_price), 6),
+        "exit_time": exit_time,
         "trade_id": trade.get("id") if kind == "closed" else trade.get("position_id"),
     }
     return payload
+
+
+def _clamp_bar_time(ts: int, rows: list[dict[str, Any]]) -> int:
+    if not rows:
+        return int(ts)
+    times = [int(r["time"]) for r in rows]
+    if ts <= times[0]:
+        return times[0]
+    if ts >= times[-1]:
+        return times[-1]
+    chosen = times[0]
+    for t in times:
+        if t <= ts:
+            chosen = t
+        else:
+            break
+    return chosen
 
 
 def parse_chart_query(qs: dict[str, list[str]]) -> dict[str, Any]:
