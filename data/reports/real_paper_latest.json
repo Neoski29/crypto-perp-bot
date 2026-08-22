@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-08-22T06:35:59.596625+00:00",
+  "generated_at": "2026-08-22T06:37:07.702873+00:00",
   "equity_start": 1000.0,
-  "equity_end": 926.3334,
-  "pnl_total": -73.6666,
-  "trade_count": 8,
-  "win_rate": 0.125,
-  "expectancy": -9.2083,
-  "expectancy_2x_fee_stress": -13.1669,
-  "sharpe": -16.0899,
+  "equity_end": 921.8796,
+  "pnl_total": -78.1204,
+  "trade_count": 9,
+  "win_rate": 0.1111,
+  "expectancy": -8.68,
+  "expectancy_2x_fee_stress": -12.6913,
+  "sharpe": -17.4753,
   "sharpe_reason": "ok",
-  "max_dd_dollars": 73.6666,
-  "max_dd_pct": 0.073667,
+  "max_dd_dollars": 78.1204,
+  "max_dd_pct": 0.07812,
   "max_dd_reason": "ok",
-  "profit_factor": 0.1149,
+  "profit_factor": 0.1088,
   "profit_factor_reason": "ok",
-  "fee_drag_pct": 0.2544,
-  "fees_total": 31.6684,
+  "fee_drag_pct": 0.2708,
+  "fees_total": 36.1009,
   "per_symbol": {
     "ETHUSDT": {
-      "trade_count": 4,
-      "expectancy": -10.875,
+      "trade_count": 6,
+      "expectancy": -9.9342,
       "win_rate": 0.0,
-      "sharpe_stub": null,
-      "pnl_total": -43.5001,
-      "fees_total": 16.911
+      "sharpe_stub": -33.9113,
+      "pnl_total": -59.6052,
+      "fees_total": 24.9677
     },
     "BTCUSDT": {
-      "trade_count": 4,
-      "expectancy": -7.5416,
-      "win_rate": 0.25,
+      "trade_count": 3,
+      "expectancy": -6.1718,
+      "win_rate": 0.3333,
       "sharpe_stub": null,
-      "pnl_total": -30.1665,
-      "fees_total": 14.7574
+      "pnl_total": -18.5153,
+      "fees_total": 11.1332
     }
   },
   "combined": {
-    "trade_count": 8,
-    "pnl_total": -73.6666,
-    "expectancy": -9.2083,
-    "win_rate": 0.125,
-    "sharpe": -16.0899,
-    "max_dd_pct": 0.073667,
-    "profit_factor": 0.1149
+    "trade_count": 9,
+    "pnl_total": -78.1204,
+    "expectancy": -8.68,
+    "win_rate": 0.1111,
+    "sharpe": -17.4753,
+    "max_dd_pct": 0.07812,
+    "profit_factor": 0.1088
   },
   "data_quality": {
     "timeline_bars": 25919,
@@ -49,7 +49,7 @@
       "BTCUSDT",
       "ETHUSDT"
     ],
-    "source": "mexc_contract,okx_usdtm_swap_prefetch:okx",
+    "source": "okx_usdtm_swap_prefetch:okx",
     "per_symbol": {
       "BTCUSDT": {
         "source": "okx_usdtm_swap_prefetch:okx",
@@ -62,9 +62,9 @@
         "funding_stamps": 270
       },
       "ETHUSDT": {
-        "source": "mexc_contract",
-        "bars_5m": 25920,
-        "span_days": 89.99652777777777,
+        "source": "okx_usdtm_swap_prefetch:okx",
+        "bars_5m": 25919,
+        "span_days": 89.99305555555556,
         "oi_known": false,
         "oi_coverage": 0.0,
         "funding_coverage": 1.0,
@@ -87,30 +87,30 @@
     "oi_known": false,
     "notes": [
       "historical OI often unavailable on public REST \u2014 oi_known=false",
-      "data_source=mexc_contract,okx_usdtm_swap_prefetch:okx"
+      "data_source=okx_usdtm_swap_prefetch:okx"
     ]
   },
   "meta": {
     "days_requested": 90.0,
-    "span_days": 89.9965,
+    "span_days": 89.9931,
     "symbols": [
       "BTCUSDT",
       "ETHUSDT"
     ],
     "data_sources": {
       "BTCUSDT": "okx_usdtm_swap_prefetch:okx",
-      "ETHUSDT": "mexc_contract"
+      "ETHUSDT": "okx_usdtm_swap_prefetch:okx"
     },
     "fixed_leverage": 3.0,
     "max_positions": 1,
     "staged_unlocks": false,
     "hybrid_add": true,
     "funding_paid_net": 0.0,
-    "bars_run": 2456,
+    "bars_run": 2260,
     "decision_bars_available": 25800,
     "flattened_at_end": 0,
     "halted": true,
-    "halt_reason": "daily loss 3.12% >= kill 3.00%",
+    "halt_reason": "daily loss 3.44% >= kill 3.00%",
     "fees": {
       "maker": 0.0006,
       "taker": 0.0008
@@ -149,10 +149,10 @@
     "latest_markdown": "/workspace/crypto-perp-bot/data/reports/real_paper_latest.md"
   },
   "equity_curve_summary": {
-    "points": 2457,
+    "points": 2261,
     "start": 1000.0,
-    "end": 926.3334,
-    "min": 926.3334,
+    "end": 921.8796,
+    "min": 921.8796,
     "max": 1000.0
   },
   "pass_fail": {
@@ -176,12 +176,12 @@
   },
   "data_source": {
     "BTCUSDT": "okx_usdtm_swap_prefetch:okx",
-    "ETHUSDT": "mexc_contract"
+    "ETHUSDT": "okx_usdtm_swap_prefetch:okx"
   },
   "days_requested": 90.0,
-  "days_available": 89.9965,
-  "days_shorter_than_requested": false,
-  "bars_run": 2456,
+  "days_available": 89.9931,
+  "days_shorter_than_requested": true,
+  "bars_run": 2260,
   "live_orders": false,
   "feed_note": "Real-data paper harness \u2014 pass/fail does not unlock live. If span_days < days_requested, public API history was shorter."
 }
