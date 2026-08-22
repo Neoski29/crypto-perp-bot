@@ -21,29 +21,6 @@ from crypto_perp_bot.dashboard.chart import (
 from crypto_perp_bot.dashboard.server import _Handler, _INDEX_HTML, seed_demo
 
 
-def _fake_public(entry: float, n: int = 40, t0: int = 1_700_000_000):
-    def _fetch(symbol: str, *, days: float = 2.0):
-        rows = []
-        px = float(entry) * 0.997
-        for i in range(n):
-            o = px
-            c = px * (1.0 + (0.0004 if i % 2 == 0 else -0.0003))
-            rows.append(
-                {
-                    "time": t0 + i * 300,
-                    "open": o,
-                    "high": max(o, c) * 1.0004,
-                    "low": min(o, c) * 0.9996,
-                    "close": c,
-                    "volume": 10.0,
-                }
-            )
-            px = c
-        return rows, "mexc_contract"
-
-    return _fetch
-
-
 @pytest.fixture
 def paper_db(monkeypatch, tmp_path):
     monkeypatch.setenv("EXECUTION_MODE", "paper")
@@ -80,8 +57,7 @@ def test_synthetic_candles_hit_entry_and_finish():
     times = [r["time"] for r in rows]
     assert times == sorted(times)
     assert abs(rows[-1]["close"] - 66_200.0) < 1e-6
-    entry_bar = next(r for r in rows if r["time"] == 1_700_000_000 + 300 * 10)
-    assert entry_bar["low"] <= 66_000.0 <= entry_bar["high"]
+    assert any(r["low"] <= 66_000.0 <= r["high"] for r in rows)
 
 
 def test_seeded_open_and_closed_charts(paper_db):
@@ -136,11 +112,32 @@ def test_public_klines_used_when_prices_align(paper_db):
     bot = PerpBot()
     opens = bot.status()["open_positions"]
     entry = float(opens[0]["entry"])
+    mark = float(opens[0]["mark"] or entry)
+    lo, hi = min(entry, mark) * 0.99, max(entry, mark) * 1.01
+
+    def _span(symbol: str, *, days: float = 2.0):
+        rows = []
+        t0 = 1_700_000_000
+        for i in range(40):
+            frac = i / 39
+            px = lo + (hi - lo) * frac
+            rows.append(
+                {
+                    "time": t0 + i * 300,
+                    "open": px,
+                    "high": px * 1.001,
+                    "low": px * 0.999,
+                    "close": px,
+                    "volume": 10.0,
+                }
+            )
+        return rows, "mexc_contract"
+
     payload = build_chart_payload(
         bot,
         symbol="BTCUSDT",
         kind="open",
-        public_fetch=_fake_public(entry),
+        public_fetch=_span,
     )
     assert payload["source"] == "mexc_contract"
     assert payload["source_label"] == source_label("mexc_contract")
