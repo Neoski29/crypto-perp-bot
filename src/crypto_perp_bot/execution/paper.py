@@ -1,0 +1,199 @@
+"""Paper matching engine — simulates fills with fee model. Never touches live venue."""
+
+from __future__ import annotations
+
+from typing import Optional
+from uuid import uuid4
+
+from crypto_perp_bot.config.settings import MAKER_FEE, TAKER_FEE
+from crypto_perp_bot.models import (
+    Fill,
+    IntentAction,
+    OrderBookSnapshot,
+    Position,
+    PositionLeg,
+    Side,
+    TradeIntent,
+    utcnow,
+)
+from crypto_perp_bot.risk_engine.engine import RiskEngine, fee_rate
+
+
+class PaperMatcher:
+    def __init__(
+        self,
+        risk: RiskEngine,
+        maker_fee: float = MAKER_FEE,
+        taker_fee: float = TAKER_FEE,
+    ) -> None:
+        self.risk = risk
+        self.maker_fee = maker_fee
+        self.taker_fee = taker_fee
+        self.fills: list[Fill] = []
+        self.positions: dict[str, Position] = {}
+
+    def _fill_price(self, intent: TradeIntent, book: OrderBookSnapshot) -> float:
+        if intent.is_maker:
+            return book.bid if intent.side == Side.LONG else book.ask
+        # taker crosses
+        return book.ask if intent.side == Side.LONG else book.bid
+
+    def try_open(
+        self,
+        intent: TradeIntent,
+        equity: float,
+        book: OrderBookSnapshot,
+        halted: bool = False,
+    ) -> tuple[bool, str, Optional[Position], Optional[Fill]]:
+        decision = self.risk.validate_open(intent, equity, book=book, halted=halted)
+        if not decision.approved:
+            return False, decision.reason, None, None
+
+        lev = decision.adjusted_leverage or intent.leverage
+        px = self._fill_price(intent, book)
+        qty = intent.size_usd / px if px > 0 else 0.0
+        fee = intent.size_usd * fee_rate(intent.is_maker, self.maker_fee, self.taker_fee)
+        fill = Fill(
+            symbol=intent.symbol,
+            side=intent.side,
+            price=px,
+            size=qty,
+            fee=fee,
+            is_maker=intent.is_maker,
+            order_id=str(uuid4()),
+        )
+        pos = Position(
+            symbol=intent.symbol,
+            side=intent.side,
+            leverage=lev,
+            legs=[
+                PositionLeg(
+                    entry_price=px,
+                    size=qty,
+                    stop_price=intent.stop_price,
+                )
+            ],
+            trail_stop=intent.stop_price,
+        )
+        self.fills.append(fill)
+        self.positions[intent.symbol] = pos
+        return True, "opened", pos, fill
+
+    def try_add(
+        self,
+        intent: TradeIntent,
+        equity_at_decision: float,
+        book: OrderBookSnapshot,
+        *,
+        funding_adverse: bool = False,
+        profit_banked: bool = False,
+        tighter_trail: Optional[float] = None,
+    ) -> tuple[bool, str, Optional[Position], Optional[Fill]]:
+        pos = self.positions.get(intent.symbol)
+        if pos is None:
+            return False, "no position", None, None
+        tighter_set = tighter_trail is not None
+        decision = self.risk.validate_add(
+            intent,
+            pos,
+            equity_at_decision,
+            book=book,
+            funding_adverse=funding_adverse,
+            profit_banked=profit_banked or pos.profit_locked,
+            tighter_trail_set=tighter_set,
+        )
+        if not decision.approved:
+            return False, decision.reason, pos, None
+
+        # Apply tighter trail before/with add
+        if tighter_trail is not None:
+            stop_dec = self.risk.validate_stop_update(pos, tighter_trail)
+            if not stop_dec.approved:
+                return False, stop_dec.reason, pos, None
+            pos.trail_stop = tighter_trail
+
+        px = self._fill_price(intent, book)
+        qty = intent.size_usd / px if px > 0 else 0.0
+        fee = intent.size_usd * fee_rate(intent.is_maker, self.maker_fee, self.taker_fee)
+        fill = Fill(
+            symbol=intent.symbol,
+            side=intent.side,
+            price=px,
+            size=qty,
+            fee=fee,
+            is_maker=intent.is_maker,
+            order_id=str(uuid4()),
+        )
+        pos.legs.append(
+            PositionLeg(entry_price=px, size=qty, stop_price=intent.stop_price)
+        )
+        pos.add_count += 1
+        if profit_banked:
+            pos.profit_locked = True
+        self.fills.append(fill)
+        return True, "added", pos, fill
+
+    def lock_profit(self, symbol: str, new_stop: float) -> tuple[bool, str]:
+        pos = self.positions.get(symbol)
+        if pos is None:
+            return False, "no position"
+        dec = self.risk.validate_stop_update(pos, new_stop)
+        if not dec.approved:
+            return False, dec.reason
+        pos.trail_stop = new_stop
+        for leg in pos.legs:
+            # Move stops toward lock (never widen checked above via effective)
+            leg.stop_price = new_stop
+        pos.profit_locked = True
+        return True, "profit locked"
+
+    def update_trail(
+        self, symbol: str, atr: float, mult: float, last_price: float
+    ) -> tuple[bool, str]:
+        """Progressive ATR trailing stop — never widens."""
+        pos = self.positions.get(symbol)
+        if pos is None:
+            return False, "no position"
+        dist = atr * mult
+        if pos.side == Side.LONG:
+            candidate = last_price - dist
+        else:
+            candidate = last_price + dist
+        dec = self.risk.validate_stop_update(pos, candidate)
+        if not dec.approved:
+            return False, dec.reason
+        pos.trail_stop = candidate
+        return True, "trail updated"
+
+    def flatten_all(self, books: dict[str, OrderBookSnapshot]) -> list[Fill]:
+        closed: list[Fill] = []
+        for sym in list(self.positions.keys()):
+            fill = self.close_position(sym, books.get(sym))
+            if fill:
+                closed.append(fill)
+        return closed
+
+    def close_position(
+        self, symbol: str, book: Optional[OrderBookSnapshot]
+    ) -> Optional[Fill]:
+        pos = self.positions.pop(symbol, None)
+        if pos is None:
+            return None
+        if book is None:
+            px = pos.avg_entry
+        else:
+            px = book.bid if pos.side == Side.LONG else book.ask
+        notional = px * pos.total_size
+        fee = notional * self.taker_fee
+        fill = Fill(
+            symbol=symbol,
+            side=pos.side,
+            price=px,
+            size=pos.total_size,
+            fee=fee,
+            is_maker=False,
+            order_id=str(uuid4()),
+            ts=utcnow(),
+        )
+        self.fills.append(fill)
+        return fill
