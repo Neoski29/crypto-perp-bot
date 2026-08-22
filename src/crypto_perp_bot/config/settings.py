@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     execution_mode: Literal["paper", "live"] = Field(
         default="paper", alias="EXECUTION_MODE"
     )
-    paper_equity: float = Field(default=10_000.0, alias="PAPER_EQUITY")
+    paper_equity: float = Field(default=1_000.0, alias="PAPER_EQUITY")
     db_path: str = Field(default="data/bot.db", alias="DB_PATH")
     mexc_api_key: str = Field(default="", alias="MEXC_API_KEY")
     mexc_api_secret: str = Field(default="", alias="MEXC_API_SECRET")

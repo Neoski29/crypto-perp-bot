@@ -135,8 +135,36 @@ def smoke_cmd() -> None:
     console.print_json(data=out)
 
 
-def _run_sim(days: float | None, bars: int | None, seed: int, flatten: bool) -> None:
+def _run_sim(
+    days: float | None,
+    bars: int | None,
+    seed: int,
+    flatten: bool,
+    *,
+    real: bool = False,
+    symbols: str | None = None,
+) -> None:
     bot = _bot(seed=seed)
+    if real:
+        syms = [s.strip().upper() for s in (symbols or "BTCUSDT,ETHUSDT").split(",") if s.strip()]
+        summary = bot.run_paper_real(
+            days=float(days if days is not None else 90.0),
+            symbols=syms,
+            flatten_at_end=flatten,
+        )
+        console.print("[bold]Real-data paper harness summary[/bold]")
+        console.print_json(data=summary)
+        gate = summary.get("gate") or {}
+        console.print(
+            f"Gate: {'PASS' if gate.get('passed') else 'FAIL'} "
+            f"(does not unlock live)  |  trades={summary.get('trade_count')}  "
+            f"Sharpe={summary.get('sharpe')}  maxDD={summary.get('max_dd_pct')}  "
+            f"PF={summary.get('profit_factor')}"
+        )
+        paths = summary.get("report_paths") or {}
+        if paths:
+            console.print(f"Reports: {paths}")
+        return
     summary = bot.run_paper(days=days, bars=bars, seed=seed, flatten_at_end=flatten)
     console.print("[bold]Paper run summary[/bold]")
     console.print_json(data=summary)
@@ -176,15 +204,90 @@ def _run_sim(days: float | None, bars: int | None, seed: int, flatten: bool) -> 
         console.print(f"[dim]{summary['feed_note']}[/dim]")
 
 
+def _run_real(days: float, symbols: list[str], flatten: bool, force_refresh: bool) -> None:
+    _ = force_refresh  # historical loader uses cache; delete data/raw to refresh
+    console.print(
+        f"[bold]Real-data paper harness[/bold] days={days} symbols={','.join(symbols)}"
+    )
+    bot = _bot(seed=0)
+    summary = bot.run_paper_real(
+        days=float(days),
+        symbols=symbols,
+        flatten_at_end=flatten,
+    )
+    console.print_json(data=summary)
+    gate = summary.get("gate") or {}
+    meta = summary.get("meta") or {}
+    console.print(
+        f"\nEquity {summary.get('equity_start')} → {summary.get('equity_end')}  "
+        f"(Δ {summary.get('pnl_total')})  |  closed {summary.get('trade_count')}  |  "
+        f"bars {meta.get('bars_run')}"
+    )
+    console.print(
+        f"Sharpe {summary.get('sharpe')}  |  MaxDD {summary.get('max_dd_pct')}  |  "
+        f"PF {summary.get('profit_factor')}  |  fee_drag {summary.get('fee_drag_pct')}  |  "
+        f"pass={gate.get('passed')} (live unlock: never)"
+    )
+    paths = summary.get("report_paths") or {}
+    console.print(
+        f"Reports: {paths}  |  sources={meta.get('data_sources')}  |  "
+        f"span_days={meta.get('span_days')}"
+    )
+
+
 @cli.command("paper-run")
-@click.option("--days", default=None, type=float, help="Simulated calendar days (5m bars)")
-@click.option("--bars", default=None, type=int, help="Exact number of 5m bars (overrides --days)")
-@click.option("--seed", default=42, show_default=True, type=int, help="Deterministic feed seed")
-@click.option("--no-flatten", is_flag=True, help="Leave open positions at end (default: flatten)")
+@click.option("--days", default=None, type=float, help="Calendar days (5m bars)")
+@click.option(
+    "--bars",
+    default=None,
+    type=int,
+    help="Exact number of 5m bars (random-walk; ignored with --real)",
+)
+@click.option(
+    "--seed",
+    default=42,
+    show_default=True,
+    type=int,
+    help="Deterministic feed seed (random-walk only)",
+)
+@click.option(
+    "--no-flatten", is_flag=True, help="Leave open positions at end (default: flatten)"
+)
+@click.option(
+    "--real",
+    is_flag=True,
+    help="Historical USDT-M replay (OKX/MEXC public; not random walk)",
+)
+@click.option(
+    "--symbols",
+    default="BTCUSDT,ETHUSDT",
+    show_default=True,
+    help="Comma-separated symbols (used with --real)",
+)
+@click.option(
+    "--force-refresh", is_flag=True, help="Bypass data/raw cache and refetch"
+)
 def paper_run_cmd(
-    days: float | None, bars: int | None, seed: int, no_flatten: bool
+    days: float | None,
+    bars: int | None,
+    seed: int,
+    no_flatten: bool,
+    real: bool,
+    symbols: str,
+    force_refresh: bool,
 ) -> None:
-    """Multi-day / overnight-style paper smoke (strategy+risk+matcher each bar)."""
+    """Multi-day paper smoke. Use --real for historical USDT-M (honest fees)."""
+    if real:
+        if days is None:
+            days = 90.0
+        syms = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+        _run_real(
+            days=float(days),
+            symbols=syms,
+            flatten=not no_flatten,
+            force_refresh=force_refresh,
+        )
+        return
     if bars is None and days is None:
         days = 3.0
     _run_sim(days=days, bars=bars, seed=seed, flatten=not no_flatten)

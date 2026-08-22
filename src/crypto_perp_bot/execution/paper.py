@@ -6,7 +6,9 @@ from typing import Optional
 from uuid import uuid4
 
 from crypto_perp_bot.config.settings import MAKER_FEE, TAKER_FEE
+from crypto_perp_bot.execution.fills import plan_limit_mid_fill
 from crypto_perp_bot.models import (
+    Candle,
     Fill,
     IntentAction,
     OrderBookSnapshot,
@@ -31,12 +33,27 @@ class PaperMatcher:
         self.taker_fee = taker_fee
         self.fills: list[Fill] = []
         self.positions: dict[str, Position] = {}
+        self.fills.clear()
 
-    def _fill_price(self, intent: TradeIntent, book: OrderBookSnapshot) -> float:
-        if intent.is_maker:
-            return book.bid if intent.side == Side.LONG else book.ask
-        # taker crosses
-        return book.ask if intent.side == Side.LONG else book.bid
+    def _fill_price(
+        self,
+        intent: TradeIntent,
+        book: OrderBookSnapshot,
+        *,
+        candle: Optional[Candle] = None,
+        bar: Optional[Candle] = None,
+        prev_close: Optional[float] = None,
+    ) -> tuple[float, bool]:
+        """Returns (price, is_maker_fill). Accepts candle= or bar=."""
+        c = candle if candle is not None else bar
+        plan = plan_limit_mid_fill(
+            intent.side,
+            book,
+            c,
+            want_maker=bool(intent.is_maker),
+            prev_close=prev_close,
+        )
+        return plan.price, plan.is_maker
 
     def try_open(
         self,
@@ -44,22 +61,28 @@ class PaperMatcher:
         equity: float,
         book: OrderBookSnapshot,
         halted: bool = False,
+        *,
+        candle: Optional[Candle] = None,
+        bar: Optional[Candle] = None,
+        prev_close: Optional[float] = None,
     ) -> tuple[bool, str, Optional[Position], Optional[Fill]]:
         decision = self.risk.validate_open(intent, equity, book=book, halted=halted)
         if not decision.approved:
             return False, decision.reason, None, None
 
         lev = decision.adjusted_leverage or intent.leverage
-        px = self._fill_price(intent, book)
+        px, maker_fill = self._fill_price(
+            intent, book, candle=candle, bar=bar, prev_close=prev_close
+        )
         qty = intent.size_usd / px if px > 0 else 0.0
-        fee = intent.size_usd * fee_rate(intent.is_maker, self.maker_fee, self.taker_fee)
+        fee = intent.size_usd * fee_rate(maker_fill, self.maker_fee, self.taker_fee)
         fill = Fill(
             symbol=intent.symbol,
             side=intent.side,
             price=px,
             size=qty,
             fee=fee,
-            is_maker=intent.is_maker,
+            is_maker=maker_fill,
             order_id=str(uuid4()),
         )
         pos = Position(
@@ -88,6 +111,9 @@ class PaperMatcher:
         funding_adverse: bool = False,
         profit_banked: bool = False,
         tighter_trail: Optional[float] = None,
+        candle: Optional[Candle] = None,
+        bar: Optional[Candle] = None,
+        prev_close: Optional[float] = None,
     ) -> tuple[bool, str, Optional[Position], Optional[Fill]]:
         pos = self.positions.get(intent.symbol)
         if pos is None:
@@ -105,23 +131,24 @@ class PaperMatcher:
         if not decision.approved:
             return False, decision.reason, pos, None
 
-        # Apply tighter trail before/with add
         if tighter_trail is not None:
             stop_dec = self.risk.validate_stop_update(pos, tighter_trail)
             if not stop_dec.approved:
                 return False, stop_dec.reason, pos, None
             pos.trail_stop = tighter_trail
 
-        px = self._fill_price(intent, book)
+        px, maker_fill = self._fill_price(
+            intent, book, candle=candle, bar=bar, prev_close=prev_close
+        )
         qty = intent.size_usd / px if px > 0 else 0.0
-        fee = intent.size_usd * fee_rate(intent.is_maker, self.maker_fee, self.taker_fee)
+        fee = intent.size_usd * fee_rate(maker_fill, self.maker_fee, self.taker_fee)
         fill = Fill(
             symbol=intent.symbol,
             side=intent.side,
             price=px,
             size=qty,
             fee=fee,
-            is_maker=intent.is_maker,
+            is_maker=maker_fill,
             order_id=str(uuid4()),
         )
         pos.legs.append(
@@ -133,6 +160,14 @@ class PaperMatcher:
         self.fills.append(fill)
         return True, "added", pos, fill
 
+
+    def restore_position(self, position: Position) -> None:
+        """Reload a persisted open position (restart honesty)."""
+        self.positions[position.symbol] = position
+
+    def clear_positions(self) -> None:
+        self.positions.clear()
+
     def lock_profit(self, symbol: str, new_stop: float) -> tuple[bool, str]:
         pos = self.positions.get(symbol)
         if pos is None:
@@ -142,7 +177,6 @@ class PaperMatcher:
             return False, dec.reason
         pos.trail_stop = new_stop
         for leg in pos.legs:
-            # Move stops toward lock (never widen checked above via effective)
             leg.stop_price = new_stop
         pos.profit_locked = True
         return True, "profit locked"
@@ -150,7 +184,6 @@ class PaperMatcher:
     def update_trail(
         self, symbol: str, atr: float, mult: float, last_price: float
     ) -> tuple[bool, str]:
-        """Progressive ATR trailing stop — never widens."""
         pos = self.positions.get(symbol)
         if pos is None:
             return False, "no position"

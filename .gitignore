@@ -13,3 +13,13 @@ data/*.sqlite
 .coverage
 htmlcov/
 .mypy_cache/
+
+# Large historical caches (keep samples + reports)
+data/raw/*
+!data/raw/sample_*.json
+!data/raw/README.md
+data/reports/*
+!data/reports/.gitkeep
+!data/reports/real_paper_latest.json
+!data/reports/real_paper_latest.md
+!data/reports/harness_summary.json

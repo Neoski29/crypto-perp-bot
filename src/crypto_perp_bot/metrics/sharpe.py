@@ -16,7 +16,7 @@ MIN_TRADES_FOR_SHARPE = 5
 def sharpe_stub(
     pnls: Sequence[float],
     *,
-    initial_equity: float = 10_000.0,
+    initial_equity: float = 1_000.0,
     periods_per_year: float = DEFAULT_PERIODS_PER_YEAR,
     min_trades: int = MIN_TRADES_FOR_SHARPE,
 ) -> tuple[Optional[float], str]:

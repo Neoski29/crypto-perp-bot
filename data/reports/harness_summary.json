@@ -1,0 +1,119 @@
+{
+  "equity_start": 1000.0,
+  "equity_end": 926.3334,
+  "pnl_total": -73.6666,
+  "trade_count": 8,
+  "win_rate": 0.125,
+  "expectancy": -9.2083,
+  "expectancy_2x_fee_stress": -13.1669,
+  "sharpe": -16.0899,
+  "max_dd_dollars": 73.6666,
+  "max_dd_pct": 0.073667,
+  "profit_factor": 0.1149,
+  "fee_drag_pct": 0.2544,
+  "fees_total": 31.6684,
+  "per_symbol": {
+    "ETHUSDT": {
+      "trade_count": 4,
+      "expectancy": -10.875,
+      "win_rate": 0.0,
+      "sharpe_stub": null,
+      "pnl_total": -43.5001,
+      "fees_total": 16.911
+    },
+    "BTCUSDT": {
+      "trade_count": 4,
+      "expectancy": -7.5416,
+      "win_rate": 0.25,
+      "sharpe_stub": null,
+      "pnl_total": -30.1665,
+      "fees_total": 14.7574
+    }
+  },
+  "gate": {
+    "passed": false,
+    "unlocks_live": false,
+    "checks": {
+      "closes_ge_100": false,
+      "sharpe_ge_1": false,
+      "max_dd_le_15pct": true,
+      "profit_factor_ge_1_3": false,
+      "expectancy_2x_fee_stress_gt_0": false
+    },
+    "thresholds": {
+      "min_closes": 100,
+      "min_sharpe": 1.0,
+      "max_dd_pct": 0.15,
+      "min_profit_factor": 1.3,
+      "expectancy_2x_fee_stress": ">0"
+    },
+    "note": "Pass/fail does NOT unlock live trading."
+  },
+  "meta": {
+    "days_requested": 90.0,
+    "span_days": 89.9965,
+    "symbols": [
+      "BTCUSDT",
+      "ETHUSDT"
+    ],
+    "data_sources": {
+      "BTCUSDT": "okx_usdtm_swap_prefetch:okx",
+      "ETHUSDT": "mexc_contract"
+    },
+    "fixed_leverage": 3.0,
+    "max_positions": 1,
+    "staged_unlocks": false,
+    "hybrid_add": true,
+    "funding_paid_net": 0.0,
+    "bars_run": 2456,
+    "decision_bars_available": 25800,
+    "flattened_at_end": 0,
+    "fees": {
+      "maker": 0.0006,
+      "taker": 0.0008
+    },
+    "live_orders": false,
+    "note": "Real-data paper harness \u2014 pass/fail does not unlock live. If span_days < days_requested, public API history was shorter."
+  },
+  "data_quality": {
+    "oi_known": false,
+    "oi_coverage": {
+      "BTCUSDT": 0.0,
+      "ETHUSDT": 0.0
+    },
+    "funding_coverage": {
+      "BTCUSDT": 1.0,
+      "ETHUSDT": 1.0
+    },
+    "gaps": {
+      "BTCUSDT": 0,
+      "ETHUSDT": 0
+    },
+    "source": "mexc_contract,okx_usdtm_swap_prefetch:okx",
+    "notes": [
+      "historical OI often unavailable on public REST \u2014 oi_known=false",
+      "data_source=mexc_contract,okx_usdtm_swap_prefetch:okx"
+    ],
+    "per_symbol": {
+      "BTCUSDT": {
+        "source": "okx_usdtm_swap_prefetch:okx",
+        "bars_5m": 25919,
+        "span_days": 89.99305555555556,
+        "oi_known": false,
+        "funding_coverage": 1.0,
+        "gap_bars_5m": 0,
+        "funding_stamps": 270
+      },
+      "ETHUSDT": {
+        "source": "mexc_contract",
+        "bars_5m": 25920,
+        "span_days": 89.99652777777777,
+        "oi_known": false,
+        "funding_coverage": 1.0,
+        "gap_bars_5m": 0,
+        "funding_stamps": 270
+      }
+    }
+  },
+  "equity_curve_spark": null
+}

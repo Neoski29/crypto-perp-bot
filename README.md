@@ -71,6 +71,34 @@ default for clean sim summaries; use `--no-flatten` when you need overnight hone
 **Note:** the paper feed is a random walk — not a real edge backtest.
 
 
+## Real-data paper harness
+
+Judge Setup A/B on **historical** USDT-M perps with honest fees (not random walk).
+**Paper only — never unlocks live.**
+
+```bash
+python -m crypto_perp_bot.cli.main paper-run --real --days 90 --symbols BTCUSDT,ETHUSDT
+# after pip install -e .:
+perp-bot paper-run --real --days 90 --symbols BTCUSDT,ETHUSDT
+```
+
+- Universe: BTCUSDT + ETHUSDT (SOLUSDT only if live depth/spread gates pass).
+- Data: prefer MEXC public REST (`api.mexc.com` kline + funding history), cached under
+  `data/raw/`. If MEXC is thin/unavailable, Binance USDT-M public futures klines are
+  used as proxy and **labeled** in the report. OI history often missing → `oi_known=false`
+  with coverage %.
+- Fees locked: maker 0.06% / taker 0.08%. Maker@mid; bar gap-through → taker at worse
+  side + 1 bp. Funding applied on open notional at each funding stamp.
+- Sim: decide on 5m close only; 1% equity risk; **fixed 3×** (staged unlocks OFF);
+  progressive trail + BE+fees at +1R; max 1 position; hybrid add ON; daily −3% kill.
+- Reports: JSON + markdown under `data/reports/` (per-symbol + combined) with
+  equity curve, Sharpe stub, max DD, expectancy, win rate, trade count, fee drag %,
+  and `data_quality` (oi_coverage, funding_coverage, gaps).
+- Pass/fail checklist (≥100 closes, Sharpe≥1, max DD≤15%, PF≥1.3, expectancy>0 after
+  2× fee stress) is informational only — **does not unlock live**. No knob chasing on fail.
+
+
+
 ## Open position persistence (paper)
 
 SQLite `open_positions` stores each paper position (symbol, side, size/legs, entry,

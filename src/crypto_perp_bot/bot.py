@@ -423,6 +423,22 @@ class PerpBot:
         self.persist_runtime()
         return out
 
+
+    def _size_usd_for_1pct_risk(
+        self, equity: float, entry: float, stop: float, *, is_maker: bool
+    ) -> float:
+        """Notional so dollar risk at stop (incl. round-trip fees) ≈ 1% equity."""
+        from crypto_perp_bot.risk_engine.engine import round_trip_fee_frac, stop_distance_frac
+
+        if equity <= 0 or entry <= 0:
+            return 0.0
+        stop_d = stop_distance_frac(entry, stop)
+        fee = round_trip_fee_frac(is_maker, self.settings.maker_fee, self.settings.taker_fee)
+        denom = stop_d + fee
+        if denom <= 1e-12:
+            return 0.0
+        return (equity * self.settings.max_risk_pct) / denom
+
     def _funding_for_bar(self, bar_index: int) -> float:
         """Deterministic mild funding oscillation so Setup B can fire in long sims."""
         # ~8h funding epochs → 96 five-minute bars
@@ -746,6 +762,338 @@ class PerpBot:
                 "numbers are for readability / plumbing only"
             ),
         }
+
+
+    def run_paper_real(
+        self,
+        *,
+        days: float = 90.0,
+        symbols: Optional[list[str]] = None,
+        flatten_at_end: bool = True,
+        cache_dir: Optional[Any] = None,
+        report_dir: Optional[Any] = None,
+        fixed_leverage: float = 3.0,
+        max_positions: int = 1,
+    ) -> dict[str, Any]:
+        """
+        Real-data paper harness (USDT-M historical bars, honest fees).
+        Staged leverage unlocks OFF (fixed 3×). Max 1 position. Hybrid add ON.
+        Does NOT unlock live.
+        """
+        from pathlib import Path as _Path
+
+        from crypto_perp_bot.market_data.historical import (
+            default_cache_dir,
+            load_universe_history,
+        )
+        from crypto_perp_bot.market_data.real_feed import RealHistoricalFeed
+        from crypto_perp_bot.metrics.real_report import build_report, write_reports
+
+        symbols = symbols or ["BTCUSDT", "ETHUSDT"]
+        cache_dir = _Path(cache_dir) if cache_dir else default_cache_dir(
+            self.settings.project_root()
+        )
+        report_dir = (
+            _Path(report_dir)
+            if report_dir
+            else self.settings.project_root() / "data" / "reports"
+        )
+
+        # Fresh harness DB so prior random-walk closes do not pollute metrics
+        harness_db = report_dir / "real_paper_harness.db"
+        if harness_db.exists():
+            try:
+                harness_db.unlink()
+            except OSError:
+                pass
+        from crypto_perp_bot.persistence.store import Store as _Store
+        self.store = _Store(harness_db)
+        self.matcher.clear_positions()
+        self._open_entry_fees.clear()
+        if hasattr(self.strategy, "_live"):
+            self.strategy._live.clear()
+        # Reload learning knobs onto strategy from (empty) store — keep defaults
+        self.learning = LearningLoop(
+            self.store,
+            every_closes=self.settings.learn_every_closes,
+            every_days=self.settings.learn_every_days,
+        )
+        # Pedro hard lock: real harness always $1000 start
+        self.settings = self.settings.model_copy(update={"paper_equity": 1_000.0})
+        self.equity = 1_000.0
+        self.day_start_equity = self.equity
+        self.kill.halted = False
+        self.kill.halt_reason = ""
+        # Fixed 3× — staged unlocks OFF
+        self.risk.set_unlocked_leverage(float(fixed_leverage))
+        self.strategy.leverage = float(fixed_leverage)
+        self._sim_bars_done = 0
+        self.persist_runtime()
+
+        histories = load_universe_history(symbols, days=days, cache_dir=cache_dir)
+        feed = RealHistoricalFeed(histories, symbols=symbols, lookback_5m=120, warmup=120)
+        self.feed = feed
+
+        closed_start = self.store.closed_trade_count()
+        eq_start = self.equity
+        equity_curve: list[float] = [float(eq_start)]
+        run_pnls: list[float] = []
+        run_fees: list[float] = []
+        run_trades: list[dict[str, Any]] = []
+        funding_paid = 0.0
+        bars_run = 0
+        prev_clock = feed.clock
+
+        decision_bars = feed.total_decision_bars()
+        # Walk until end of timeline (advance one bar per loop after processing current)
+        # Start: feed.idx already at lookback-1; process that bar then advance.
+        while feed.idx < len(feed.timeline):
+            if self.kill.halted:
+                break
+
+            clock = feed.clock
+            # Apply funding stamps crossed since previous clock on open notionals
+            for sym, pos in list(self.matcher.positions.items()):
+                events = feed.funding_events_between(sym, prev_clock, clock)
+                for ev in events:
+                    notional = abs(pos.avg_entry * pos.total_size)
+                    # longs pay when funding > 0; shorts receive
+                    if pos.side == Side.LONG:
+                        payment = notional * float(ev.rate)
+                    else:
+                        payment = -notional * float(ev.rate)
+                    self.equity -= payment
+                    funding_paid += payment
+
+            # Universe = requested symbols that have a bar at this ts
+            universe = [
+                s for s in symbols if feed._candle_at(s, feed.idx) is not None
+            ]
+
+            tallies = {"opened": 0, "closed": 0, "added": 0, "rejected": 0}
+            # Manage open first (always), then maybe open if flat
+            open_syms = list(self.matcher.positions.keys())
+            ordered = list(dict.fromkeys(open_syms + universe))
+
+            for sym in ordered:
+                ctx = feed.bar_context(sym)
+                book = ctx["book"]
+                candle = ctx["candles_5m"][-1] if ctx["candles_5m"] else None
+                pos = self.matcher.positions.get(sym)
+                intents = self.strategy.on_bar(
+                    sym,
+                    ctx["candles_5m"],
+                    book,
+                    open_interest=ctx["open_interest"],
+                    oi_prev=ctx["oi_prev"],
+                    oi_change_pct=ctx["oi_change_pct"],
+                    candles_15m=ctx["candles_15m"],
+                    candles_1d=ctx["candles_1d"],
+                    price_change_1h=ctx["price_change_1h"],
+                    position=pos,
+                    unlocked_leverage=fixed_leverage,
+                )
+                if pos is not None:
+                    self._sync_trail_from_strategy(sym)
+
+                # Resize OPEN to 1% equity risk; enforce max 1 position globally
+                sized = []
+                for intent in intents:
+                    if intent.action == IntentAction.OPEN:
+                        if max_positions <= len(self.matcher.positions):
+                            tallies["rejected"] += 1
+                            continue
+                        if self.matcher.positions:
+                            tallies["rejected"] += 1
+                            continue
+                        intent.leverage = float(fixed_leverage)
+                        intent.size_usd = self._size_usd_for_1pct_risk(
+                            self.equity,
+                            intent.entry_price,
+                            intent.stop_price,
+                            is_maker=intent.is_maker,
+                        )
+                        if intent.size_usd <= 0:
+                            tallies["rejected"] += 1
+                            continue
+                        # Edge check before OPEN (already in risk; keep explicit)
+                        from crypto_perp_bot.risk_engine.engine import edge_survives_fees
+
+                        if intent.expected_edge_bps > 0 and not edge_survives_fees(
+                            intent.expected_edge_bps,
+                            intent.is_maker,
+                            self.settings.maker_fee,
+                            self.settings.taker_fee,
+                        ):
+                            tallies["rejected"] += 1
+                            continue
+                    sized.append(intent)
+
+                # Execute with candle-aware maker/gap fills for OPEN
+                for intent in sized:
+                    if intent.action == IntentAction.OPEN:
+                        ok, _reason, _pos, fill = self.matcher.try_open(
+                            intent,
+                            self.equity,
+                            book=book,
+                            halted=self.kill.halted,
+                            bar=ctx.get("bar") or candle,
+                            prev_close=ctx.get("prev_close"),
+                        )
+                        if ok and fill is not None:
+                            self.equity -= fill.fee
+                            self._open_entry_fees[sym] = fill.fee
+                            # Update live entry to actual fill
+                            live = getattr(self.strategy, "_live", {}).get(sym)
+                            if live is not None:
+                                live["entry"] = fill.price
+                                live["original_size_usd"] = intent.size_usd
+                            tallies["opened"] += 1
+                        else:
+                            tallies["rejected"] += 1
+                    elif intent.action == IntentAction.CLOSE:
+                        trade = self._realize_close(sym, book, meta=intent.meta)
+                        if trade:
+                            tallies["closed"] += 1
+                            run_pnls.append(float(trade["pnl"]))
+                            run_fees.append(float(trade["fees"]))
+                            run_trades.append(trade)
+                        else:
+                            tallies["rejected"] += 1
+                    elif intent.action == IntentAction.ADD:
+                        pos = self.matcher.positions.get(sym)
+                        if pos is None:
+                            tallies["rejected"] += 1
+                            continue
+                        ok, _reason, _pos, fill = self.matcher.try_add(
+                            intent,
+                            self.equity,
+                            book,
+                            funding_adverse=False,
+                            profit_banked=pos.profit_locked,
+                            tighter_trail=pos.effective_stop,
+                        )
+                        if ok and fill is not None:
+                            self.equity -= fill.fee
+                            self._open_entry_fees[sym] = (
+                                self._open_entry_fees.get(sym, 0.0) + fill.fee
+                            )
+                            tallies["added"] += 1
+                        else:
+                            tallies["rejected"] += 1
+
+            # Daily loss kill
+            if self.kill.check_daily_loss(self.equity, self.day_start_equity):
+                books = {
+                    s: feed.snapshot(s) for s in list(self.matcher.positions.keys())
+                }
+                for s in list(self.matcher.positions.keys()):
+                    trade = self._realize_close(
+                        s, books.get(s), meta={"reason": "daily_kill"}
+                    )
+                    if trade:
+                        run_pnls.append(float(trade["pnl"]))
+                        run_fees.append(float(trade["fees"]))
+                        run_trades.append(trade)
+                self.kill.execute(lambda _b: [], {}, self.kill.halt_reason or "daily loss")
+
+            self._sim_bars_done += 1
+            if self._sim_bars_done % BARS_PER_DAY == 0:
+                self.day_start_equity = self.equity
+
+            equity_curve.append(float(self.equity))
+            bars_run += 1
+            prev_clock = clock
+
+            # Advance to next bar (unless already at end)
+            if feed.idx >= len(feed.timeline) - 1:
+                break
+            feed.advance(1)
+
+            # Safety: don't exceed requested calendar span wildly
+            if bars_run >= int(days * BARS_PER_DAY) + 5:
+                break
+
+        flattened = 0
+        if flatten_at_end and self.matcher.positions:
+            books = {
+                s: feed.snapshot(s) for s in list(self.matcher.positions.keys())
+            }
+            for s in list(self.matcher.positions.keys()):
+                trade = self._realize_close(
+                    s, books.get(s), meta={"reason": "sim_end_flatten"}
+                )
+                if trade:
+                    flattened += 1
+                    run_pnls.append(float(trade["pnl"]))
+                    run_fees.append(float(trade["fees"]))
+                    run_trades.append(trade)
+            equity_curve.append(float(self.equity))
+
+        self.persist_runtime()
+
+        dq = feed.data_quality()
+        sources = {
+            s: histories[s].source for s in symbols if s in histories
+        }
+        span_days = 0.0
+        for h in histories.values():
+            span_days = max(span_days, float(h.meta.get("span_days") or 0.0))
+
+        meta = {
+            "days_requested": days,
+            "span_days": round(span_days, 4),
+            "symbols": symbols,
+            "data_sources": sources,
+            "fixed_leverage": fixed_leverage,
+            "max_positions": max_positions,
+            "staged_unlocks": False,
+            "hybrid_add": True,
+            "funding_paid_net": round(funding_paid, 4),
+            "bars_run": bars_run,
+            "decision_bars_available": decision_bars,
+            "flattened_at_end": flattened,
+            "halted": self.kill.halted,
+            "halt_reason": self.kill.halt_reason,
+            "fees": {
+                "maker": self.settings.maker_fee,
+                "taker": self.settings.taker_fee,
+            },
+            "live_orders": False,
+            "note": (
+                "Real-data paper harness — pass/fail does not unlock live. "
+                "If span_days < days_requested, public API history was shorter."
+            ),
+        }
+        report = build_report(
+            equity_curve=equity_curve,
+            pnls=run_pnls,
+            fees=run_fees,
+            trades=run_trades,
+            data_quality=dq,
+            meta=meta,
+        )
+        paths = write_reports(report, report_dir, stem=f"real_paper_{int(days)}d")
+        report["report_paths"] = paths
+        report["equity_curve_summary"] = {
+            "points": len(equity_curve),
+            "start": round(float(equity_curve[0]), 4),
+            "end": round(float(equity_curve[-1]), 4),
+            "min": round(float(min(equity_curve)), 4),
+            "max": round(float(max(equity_curve)), 4),
+        }
+        # CLI / ops aliases
+        report["pass_fail"] = report.get("gate") or {}
+        report["data_source"] = sources
+        report["days_requested"] = days
+        report["days_available"] = round(span_days, 4)
+        report["days_shorter_than_requested"] = span_days + (5.0 / 1440.0) < float(days)
+        report["bars_run"] = bars_run
+        report["live_orders"] = False
+        report["feed_note"] = meta["note"]
+        # rewrite latest with aliases included
+        write_reports(report, report_dir, stem=f"real_paper_{int(days)}d")
+        return report
 
     # Public alias used by CLI
     def trigger_kill(self, reason: str = "manual") -> dict[str, Any]:
