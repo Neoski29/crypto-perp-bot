@@ -221,7 +221,7 @@ function drawCurve(pts){
   ctx.clearRect(0,0,w,h);
   if(!pts||pts.length<2){
     ctx.fillStyle='#9aa8c0'; ctx.font='14px sans-serif';
-    ctx.fillText('No paper history yet — tap Start H8b paper', 8, 28);
+    ctx.fillText('Waiting for H8b paper fills (public 5m · simulated only)', 8, 28);
     return;
   }
   const min=Math.min(...pts), max=Math.max(...pts), pad=10;
@@ -237,7 +237,9 @@ function render(d){
   ban.style.display = paused ? 'block' : 'none';
   document.getElementById('btnPause').disabled = paused;
   document.getElementById('btnResume').disabled = !paused;
-  document.getElementById('btnStart').disabled = !!d.running;
+  const startBtn=document.getElementById('btnStart');
+  startBtn.disabled = !!d.running;
+  startBtn.textContent = d.running ? 'H8b paper running' : 'Start H8b paper';
 
   document.getElementById('equity').textContent = '$'+money(d.equity);
   const p=Number(d.profit_today||0);
@@ -280,7 +282,7 @@ function render(d){
   const fills=d.recent_fills||[];
   const tb=document.getElementById('fills');
   if(!fills.length){
-    tb.innerHTML='<tr><td colspan="4" class="empty">No paper fills yet — tap Start H8b paper</td></tr>';
+    tb.innerHTML='<tr><td colspan="4" class="empty">No paper fills yet — watching the next closed 5m</td></tr>';
   } else {
     tb.innerHTML = fills.map(f=>{
       const pnl=Number(f.pnl||0);
