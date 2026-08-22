@@ -844,14 +844,16 @@ class PerpBot:
                 "taker_fee": self.settings.taker_fee,
                 "maker_fee": self.settings.maker_fee,
             }
-            if strategy_name == "donchian_4h_breakout":
+            if strategy_name in ("donchian_4h_breakout", "trend_funding_gate_4h"):
                 _kw["risk_pct"] = 0.02
             self.strategy = build_strategy(strategy_name, **_kw)
         strat_name = getattr(self.strategy, "name", "unknown")
         is_pair = strat_name == "btc_eth_log_spread_mr"
         is_donchian = strat_name == "donchian_4h_breakout"
-        # Pedro override: donchian_4h_breakout risks 2% equity (default elsewhere 1%)
-        if is_donchian:
+        is_trend_fg = strat_name == "trend_funding_gate_4h"
+        is_4h_channel = is_donchian or is_trend_fg
+        # Pedro override: 4h channel/trend strategies risk 2% equity (default elsewhere 1%)
+        if is_4h_channel:
             self.settings = self.settings.model_copy(update={"max_risk_pct": 0.02})
             self.risk.max_risk_pct = 0.02
         if hybrid_add is None:
@@ -860,6 +862,7 @@ class PerpBot:
                 "btc_eth_log_spread_mr",
                 "vwap_bounce_vol",
                 "donchian_4h_breakout",
+                "trend_funding_gate_4h",
             )
         hybrid_add = bool(hybrid_add)
         if hasattr(self.strategy, "allow_hybrid_add"):
@@ -882,7 +885,10 @@ class PerpBot:
         # Pair MR: z needs 288; corr (30d) pulled on demand once/day — keep
         # feed lookback modest so bar_context stays cheap if used.
         # Donchian 4h needs ≥20 prior 4h bars → ~20*48 5m + ATR pad
-        if is_donchian:
+        if is_trend_fg:
+            # EMA200 on 4h needs ≥200*48 5m bars (+pad)
+            lb = 11000
+        elif is_donchian:
             lb = 2500
         elif is_pair:
             lb = 400
@@ -1106,12 +1112,13 @@ class PerpBot:
                             live["entry"] = fill.price
                             live["original_size_usd"] = intent.size_usd
                         tallies["opened"] += 1
-            elif is_donchian:
-                # ---- Donchian 4h path: long 5m history, no 15m/1d resample ----
+            elif is_4h_channel:
+                # ---- 4h Donchian / trend_funding path: long 5m history ----
                 open_syms = list(self.matcher.positions.keys())
                 ordered = list(dict.fromkeys(open_syms + universe))
+                hist_n = 10500 if is_trend_fg else 2200
                 for sym in ordered:
-                    c5 = feed._history_to(sym, feed.idx, 2200)
+                    c5 = feed._history_to(sym, feed.idx, hist_n)
                     if not c5:
                         continue
                     fr = feed.funding_rate_at(sym)
@@ -1490,6 +1497,7 @@ class PerpBot:
                 "btc_eth_log_spread_mr",
                 "vwap_bounce_vol",
                 "donchian_4h_breakout",
+                "trend_funding_gate_4h",
             )
             else f"real_paper_{int(days)}d"
         )
