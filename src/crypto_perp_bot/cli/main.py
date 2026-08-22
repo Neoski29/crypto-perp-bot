@@ -228,6 +228,7 @@ def _run_real(
         "htf_trend_pullback",
         "ema_macd_rsi_4h_confluence",
         "donchian_90_fund_filter",
+        "orb_utc_1h",
     }
     prefer = "okx" if strategy in okx_strats or strategy.endswith("_mr") else "mexc"
     bot = _bot(seed=0, strategy_name=strategy)
@@ -242,6 +243,7 @@ def _run_real(
         "htf_trend_pullback",
         "ema_macd_rsi_4h_confluence",
         "donchian_90_fund_filter",
+        "orb_utc_1h",
     }
     if strategy in hybrid_off or strategy in okx_strats:
         stem = f"{strategy}_{int(days)}d"
@@ -311,7 +313,7 @@ def _run_real(
     "--strategy",
     default="vwap_funding_ab",
     show_default=True,
-    help="Strategy name (vwap_funding_ab | funding_extreme_fade | btc_eth_log_spread_mr | vwap_bounce_vol | donchian_4h_breakout | donchian_4h_breakout_ext | trend_funding_gate_4h | htf_trend_pullback | ema_macd_rsi_4h_confluence | donchian_90_fund_filter)",
+    help="Strategy name (vwap_funding_ab | funding_extreme_fade | btc_eth_log_spread_mr | vwap_bounce_vol | donchian_4h_breakout | donchian_4h_breakout_ext | trend_funding_gate_4h | htf_trend_pullback | ema_macd_rsi_4h_confluence | donchian_90_fund_filter | orb_utc_1h)",
 )
 @click.option(
     "--equity",

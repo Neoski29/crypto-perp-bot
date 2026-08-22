@@ -1,6 +1,6 @@
 # Real-data paper harness report
 
-- Generated: `2026-08-22T08:05:54.619581+00:00`
+- Generated: `2026-08-22T08:08:31.711622+00:00`
 - Source(s): `{'BTCUSDT': 'okx_usdtm_swap_prefetch:okx', 'ETHUSDT': 'okx_usdtm_swap_prefetch:okx'}`
 - Symbols: `['BTCUSDT', 'ETHUSDT']`
 - Days requested: `90.0` / span `89.9306`
@@ -10,26 +10,26 @@
 
 | Metric | Value |
 |---|---|
-| Equity | 1000.0 → 1264.7623 |
-| PnL | 264.7623 |
-| Trades | 19 |
-| Win rate | 0.2632 |
-| Expectancy | 14.0457 |
-| Expectancy (2× fee stress) | 12.2106 |
-| Sharpe stub | 2.806 |
-| Max DD | 192.0977 (0.170286) |
-| Profit factor | 1.9386 |
-| Fee drag % | 0.0401 |
+| Equity | 1000.0 → 476.6772 |
+| PnL | -523.3228 |
+| Trades | 101 |
+| Win rate | 0.3168 |
+| Expectancy | -5.1897 |
+| Expectancy (2× fee stress) | -9.524 |
+| Sharpe stub | -4.2823 |
+| Max DD | 527.275 (0.527275) |
+| Profit factor | 0.5833 |
+| Fee drag % | 0.1802 |
 
 ## Pass / fail (does **not** unlock live)
 
 **Result: FAIL**
 
-- `closes_ge_100`: FAIL
-- `sharpe_ge_1`: ok
+- `closes_ge_100`: ok
+- `sharpe_ge_1`: FAIL
 - `max_dd_le_15pct`: FAIL
-- `profit_factor_ge_1_3`: ok
-- `expectancy_2x_fee_stress_gt_0`: ok
+- `profit_factor_ge_1_3`: FAIL
+- `expectancy_2x_fee_stress_gt_0`: FAIL
 
 ## Data quality
 
@@ -85,5 +85,5 @@
 
 ## Per symbol
 
-- **BTCUSDT**: {'trade_count': 12, 'expectancy': -0.1969, 'win_rate': 0.25, 'sharpe_stub': 0.2078, 'pnl_total': -2.3633, 'fees_total': 21.914}
-- **ETHUSDT**: {'trade_count': 7, 'expectancy': 38.4617, 'win_rate': 0.2857, 'sharpe_stub': 4.7533, 'pnl_total': 269.2316, 'fees_total': 12.9531}
+- **BTCUSDT**: {'trade_count': 82, 'expectancy': -4.7084, 'win_rate': 0.3293, 'sharpe_stub': -3.6832, 'pnl_total': -386.0892, 'fees_total': 358.879}
+- **ETHUSDT**: {'trade_count': 19, 'expectancy': -7.2668, 'win_rate': 0.2632, 'sharpe_stub': -5.5217, 'pnl_total': -138.0689, 'fees_total': 78.8913}
