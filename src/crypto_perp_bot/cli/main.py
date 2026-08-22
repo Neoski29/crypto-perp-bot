@@ -1,4 +1,4 @@
-"""Paper CLI: status / scan / smoke / paper-run / sim / kill."""
+"""Paper CLI: status / scan / smoke / paper-run / sim / dashboard / kill."""
 
 from __future__ import annotations
 
@@ -366,6 +366,20 @@ def sim_cmd(
     if bars is None and days is None:
         bars = 288  # 1 day default for sim
     _run_sim(days=days, bars=bars, seed=seed, flatten=not no_flatten)
+
+
+
+@cli.command("dashboard")
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=8787, show_default=True, type=int)
+@click.option("--no-browser", is_flag=True, help="Do not auto-open browser")
+def dashboard_cmd(host: str, port: int, no_browser: bool) -> None:
+    """Thin Mac-friendly paper dashboard (local browser). No live orders."""
+    os.environ.setdefault("EXECUTION_MODE", "paper")
+    from crypto_perp_bot.dashboard import run_dashboard
+
+    console.print("[bold]Paper dashboard[/bold] — live place_order stays locked.")
+    run_dashboard(host=host, port=port, open_browser=not no_browser)
 
 
 @cli.command("kill")

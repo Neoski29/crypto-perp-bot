@@ -3,6 +3,18 @@
 Paper-first **USDT-M perpetual** daytrading/scalping bot.  
 **No live order placement.** Live MEXC is stubbed until paper gate + human sign-off.
 
+
+## Paper watch UI (Mac) — 4 steps
+
+1. `git clone https://github.com/Neoski29/crypto-perp-bot.git && cd crypto-perp-bot`
+2. `python3 -m venv .venv && source .venv/bin/activate`
+3. `pip install -e .`
+4. `perp-bot dashboard` → browser opens **http://127.0.0.1:8787**
+
+You’ll see **PAPER** + **LIVE LOCKED**, account value, profit today, open trades, recent fills.
+Controls (paper only): **Pause trading** / **Resume**, **Exit** open trade(s). **Transfer profits to wallet** is visible but disabled until live unlock.
+If empty, tap **Load demo data**. No live trading, no withdraw.
+
 ## Stretch metrics vs risk
 
 The 20%/week scoreboard target is **metrics only**. Sharpe, drawdown limits, and kill switches are **never** loosened to chase returns. The learning loop **rejects** any update that would weaken risk.
@@ -45,6 +57,8 @@ perp-bot paper-run --days 3
 # Tests
 pytest -q
 ```
+
+
 
 ## Multi-day paper smoke
 
