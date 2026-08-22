@@ -11,7 +11,7 @@ Paper-first **USDT-M perpetual** daytrading/scalping bot.
 3. `pip install -e .`
 4. `perp-bot dashboard` → opens **http://127.0.0.1:8787**
 
-One screen: big **Account value** + **Profit today**, **PAPER** / **LIVE LOCKED**, build label **paper-dashboard v4**, open trades, recent fills.
+One screen: big **Account value** + **Profit today**, **PAPER** / **LIVE LOCKED**, build label **paper-dashboard v5**, paper controls under the account block, open trades, account-over-time with dates, scrollable closed-fill history.
 If empty, tap **Start demo paper**. Tap an open trade or recent fill for an in-app candle chart (entry mark, current price, that trade’s P&L). Closed fills also show an **Exit** arrow and price line. On an open-trade chart, **Exit this trade** closes that paper position only (same confirm as the list). Public 5-minute candles when they match the paper fill (source is labeled); demo trades still chart if the market feed is offline. Pause / Exit stay paper-only. Transfer to wallet stays disabled. No live trading.
 
 ## Stretch metrics vs risk

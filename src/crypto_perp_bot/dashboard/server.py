@@ -18,7 +18,8 @@ from urllib.parse import parse_qs, urlparse
 from crypto_perp_bot.dashboard.chart import build_chart_payload, parse_chart_query
 
 # Bump this string on each dashboard ship so screenshots prove the build.
-DASHBOARD_VERSION = "paper-dashboard v4"
+DASHBOARD_VERSION = "paper-dashboard v5"
+FILL_HISTORY_LIMIT = 2000
 
 
 def _bot():
@@ -28,17 +29,36 @@ def _bot():
     return PerpBot()
 
 
+def _equity_curve_points(bot: Any, live_equity: float) -> list[dict[str, Any]]:
+    """Account value after each close, oldest→newest, with timestamps for the X axis."""
+    fills = list(reversed(bot.store.list_closed_trades(n=FILL_HISTORY_LIMIT)))
+    eq = float(bot.settings.paper_equity)
+    points: list[dict[str, Any]] = []
+    if fills:
+        first_meta = fills[0].get("meta") or {}
+        t0 = first_meta.get("opened_at") or fills[0].get("closed_at")
+        points.append({"t": t0, "equity": round(eq, 2)})
+        for row in fills:
+            eq += float(row.get("pnl") or 0.0)
+            points.append({"t": row.get("closed_at"), "equity": round(eq, 2)})
+    else:
+        points.append(
+            {"t": datetime.now(timezone.utc).isoformat(), "equity": round(eq, 2)}
+        )
+    if abs(eq - float(live_equity)) > 1e-6:
+        points.append(
+            {
+                "t": datetime.now(timezone.utc).isoformat(),
+                "equity": round(float(live_equity), 2),
+            }
+        )
+    return points
+
+
 def _snapshot() -> dict[str, Any]:
     bot = _bot()
     st = bot.status()
-    fills = bot.store.list_closed_trades(n=30)
-    pnls = bot.store.list_closed_pnls_chrono()
-    eq0 = float(bot.settings.paper_equity)
-    curve = [eq0]
-    for p in pnls:
-        curve.append(curve[-1] + float(p))
-    if abs(curve[-1] - float(st["equity"])) > 1e-6:
-        curve.append(float(st["equity"]))
+    fills = bot.store.list_closed_trades(n=FILL_HISTORY_LIMIT)
     day_pnl = float(st["equity"]) - float(st["day_start_equity"])
     return {
         "paper": True,
@@ -48,7 +68,9 @@ def _snapshot() -> dict[str, Any]:
         "profit_today": round(day_pnl, 2),
         "open_trades": st.get("open_positions") or [],
         "recent_fills": fills,
-        "equity_curve": [round(x, 2) for x in curve[-200:]],
+        "fills_total": int(bot.store.closed_trade_count()),
+        "fills_limit": FILL_HISTORY_LIMIT,
+        "equity_curve": _equity_curve_points(bot, float(st["equity"])),
         "halted": bool(st.get("halted")),
         "paused": bool(st.get("halted")),
         "pause_reason": st.get("halt_reason") or "",
@@ -84,8 +106,8 @@ def seed_demo() -> dict[str, Any]:
     eq = 1000.0
     for i, (sym, side, entry, exit_, size, pnl, fees) in enumerate(demo):
         eq += pnl - fees
-        opened = now - timedelta(hours=8 - i)
-        closed = now - timedelta(hours=6 - i)
+        closed = now - timedelta(days=11 - i, hours=4)
+        opened = closed - timedelta(hours=6)
         store.record_closed_trade(
             {
                 "symbol": sym,
@@ -221,7 +243,8 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     padding:18px 18px; margin-bottom:14px;
   }
   .card h2 { margin:0 0 12px; font-size:16px; font-weight:750; }
-  canvas { width:100%; height:120px; display:block; }
+  canvas { width:100%; display:block; }
+  #curve { height:220px; }
   table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:15px; }
   th { text-align:left; color:var(--muted); font-weight:650; font-size:12px; padding:0 0 8px; }
   td { padding:10px 0; border-top:1px solid var(--line); }
@@ -257,14 +280,32 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   }
   button:hover { filter:brightness(1.06); }
   button.ghost { background:#243352; color:var(--fg); }
+  button.big { font-size:17px; padding:16px 20px; }
+  button.pause { background:#c9a227; color:#1a1404; }
+  button.panic { background:#c23b4a; }
   button:disabled { opacity:.4; cursor:not-allowed; }
+  .controls { margin-bottom:16px; }
+  .controls .row { margin:0 0 10px; }
+  .fillsWrap { max-height:380px; overflow:auto; border:1px solid var(--line); border-radius:10px; }
+  .fillsWrap table { margin:0; }
+  .fillsWrap thead th {
+    position:sticky; top:0; background:var(--card); padding:10px 8px 8px;
+    box-shadow:0 1px 0 var(--line);
+  }
+  .fillsWrap td { padding:10px 8px; }
+  .toast {
+    display:none; position:fixed; top:18px; left:50%; transform:translateX(-50%);
+    z-index:40; padding:10px 16px; border-radius:12px; font-weight:750; font-size:15px;
+    box-shadow:0 8px 24px rgba(0,0,0,.35);
+  }
+  .toast.show { display:block; }
+  .toast.win { background:#123a2a; color:var(--good); border:1px solid #2fdd9a; }
+  .toast.lose { background:#3a1520; color:var(--bad); border:1px solid #ff6b7a; }
   .hint { color:var(--muted); font-size:13px; }
   .banner {
     display:none; margin-bottom:14px; padding:12px 14px; border-radius:12px;
     background:#3a2f12; color:var(--lock); border:1px solid #7a5b16; font-weight:650;
   }
-  details.more { margin-top:8px; color:var(--muted); font-size:14px; }
-  details.more summary { cursor:pointer; margin-bottom:10px; }
   footer { margin-top:20px; color:var(--muted); font-size:12px; }
 </style>
 </head>
@@ -285,6 +326,22 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     <div class="today" id="profit">—</div>
   </div>
 
+  <div class="card controls">
+    <h2>Paper controls</h2>
+    <div class="row">
+      <button id="btnDemo" type="button">Start demo paper</button>
+      <button id="btnPause" type="button" class="big pause">Pause trading</button>
+      <button id="btnExitAll" type="button" class="big panic">Panic / Exit all open trades</button>
+      <button id="btnResume" type="button" class="ghost">Resume trading</button>
+    </div>
+    <div class="row">
+      <button type="button" disabled title="Not available in paper">Transfer profits to wallet</button>
+      <span class="hint">Coming when live is unlocked</span>
+      <button id="btnMute" type="button" class="ghost">Alerts on</button>
+      <span class="hint" id="msg">Updates every few seconds</span>
+    </div>
+  </div>
+
   <div class="card">
     <h2>Open trades</h2>
     <div class="tapHint">Tap a trade to open its candle chart</div>
@@ -293,16 +350,19 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 
   <div class="card">
     <h2>Account over time</h2>
-    <canvas id="curve" height="120"></canvas>
+    <div class="tapHint">Account value ($) by day — each close is a point</div>
+    <canvas id="curve" height="220"></canvas>
   </div>
 
   <div class="card">
-    <h2>Recent fills</h2>
-    <div class="tapHint">Tap a fill to see entry and exit on its candle chart</div>
-    <table>
-      <thead><tr><th>When</th><th>Coin</th><th>Buy / sell</th><th>Profit</th></tr></thead>
-      <tbody id="fills"></tbody>
-    </table>
+    <h2 id="fillsTitle">Closed fills</h2>
+    <div class="tapHint">All paper closes — scroll for older days. Tap a fill for entry and exit.</div>
+    <div class="fillsWrap">
+      <table>
+        <thead><tr><th>When</th><th>Coin</th><th>Buy / sell</th><th>Profit</th></tr></thead>
+        <tbody id="fills"></tbody>
+      </table>
+    </div>
   </div>
 
   <div class="modal" id="chartModal" role="dialog" aria-modal="true" aria-labelledby="chartTitle">
@@ -325,23 +385,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <div class="row">
-    <button id="btnDemo" type="button">Start demo paper</button>
-    <span class="hint" id="msg">Updates every few seconds</span>
-  </div>
-
-  <details class="more">
-    <summary>More paper actions</summary>
-    <div class="row" style="margin-top:0">
-      <button id="btnPause" type="button" class="ghost">Pause trading</button>
-      <button id="btnResume" type="button" class="ghost">Resume trading</button>
-      <button id="btnExitAll" type="button" class="ghost">Exit all open trades</button>
-    </div>
-    <div class="row">
-      <button type="button" disabled title="Not available in paper">Transfer profits to wallet</button>
-      <span class="hint">Coming when live is unlocked</span>
-    </div>
-  </details>
+  <div class="toast" id="toast" role="status"></div>
 
   <footer>Fake money only · live trading stays off · local on your Mac</footer>
 </div>
@@ -358,24 +402,62 @@ function sideLabel(s){
   if(s==='short') return 'Sell';
   return s||'—';
 }
-function drawCurve(pts){
+function asCurvePts(raw){
+  if(!raw||!raw.length) return [];
+  return raw.map((p,i)=>{
+    if(typeof p==='number') return {t:i, equity:p};
+    const t=Date.parse(p.t||'') || i;
+    return {t, equity:Number(p.equity)};
+  });
+}
+function axisDate(ms, spanMs){
+  const d=new Date(ms);
+  if(Number.isNaN(d.getTime())) return '';
+  if(spanMs < 2*86400000) return d.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+  return d.toLocaleDateString(undefined,{month:'short',day:'numeric'});
+}
+function drawCurve(raw){
   const c=document.getElementById('curve');
   const dpr=window.devicePixelRatio||1;
-  const w=c.clientWidth, h=120;
+  const w=c.clientWidth, h=220;
   c.width=w*dpr; c.height=h*dpr;
   const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,w,h);
-  if(!pts||pts.length<2){
-    ctx.fillStyle='#9aa8c0'; ctx.font='14px sans-serif';
-    ctx.fillText('No history yet — tap Start demo paper', 8, 28);
+  const pts=asCurvePts(raw);
+  const padL=58, padR=12, padT=18, padB=34;
+  ctx.fillStyle='#9aa8c0'; ctx.font='12px sans-serif';
+  ctx.fillText('Account value ($)', 8, 12);
+  if(pts.length<2){
+    ctx.font='14px sans-serif';
+    ctx.fillText('No history yet — tap Start demo paper', padL, 48);
     return;
   }
-  const min=Math.min(...pts), max=Math.max(...pts), pad=10;
-  const sx=i=> pad + (i/(pts.length-1))*(w-pad*2);
-  const sy=v=> h-pad - ((v-min)/Math.max(max-min,1e-9))*(h-pad*2);
+  const ys=pts.map(p=>p.equity);
+  const min=Math.min(...ys), max=Math.max(...ys);
+  const t0=pts[0].t, t1=pts[pts.length-1].t;
+  const span=Math.max(t1-t0, 1);
+  const sx=t=> padL + ((t-t0)/span)*(w-padL-padR);
+  const sy=v=> h-padB - ((v-min)/Math.max(max-min,1e-9))*(h-padT-padB);
+  ctx.strokeStyle='#243352'; ctx.lineWidth=1;
+  for(let i=0;i<4;i++){
+    const v=min + (max-min)*(i/3);
+    const y=sy(v);
+    ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(w-padR,y); ctx.stroke();
+    ctx.fillStyle='#9aa8c0'; ctx.font='11px sans-serif';
+    ctx.fillText('$'+money(v), 4, y+4);
+  }
+  ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, h-padB); ctx.lineTo(w-padR, h-padB); ctx.stroke();
   ctx.strokeStyle='#5ec8ff'; ctx.lineWidth=2.5; ctx.beginPath();
-  pts.forEach((v,i)=>{ const x=sx(i), y=sy(v); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
+  pts.forEach((p,i)=>{ const x=sx(p.t), y=sy(p.equity); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
   ctx.stroke();
+  ctx.fillStyle='#9aa8c0'; ctx.font='11px sans-serif';
+  const ticks=Math.min(5, pts.length);
+  for(let i=0;i<ticks;i++){
+    const p=pts[Math.round(i*(pts.length-1)/Math.max(ticks-1,1))];
+    const label=axisDate(p.t, span);
+    const x=sx(p.t);
+    ctx.fillText(label, Math.max(padL, Math.min(x-18, w-80)), h-12);
+  }
 }
 function render(d){
   const paused=!!d.paused;
@@ -411,6 +493,9 @@ function render(d){
   });
 
   const fills=d.recent_fills||[];
+  const total=Number(d.fills_total||fills.length);
+  document.getElementById('fillsTitle').textContent =
+    'Closed fills · '+total+(total>fills.length?' (showing latest '+fills.length+')':'');
   const tb=document.getElementById('fills');
   if(!fills.length){
     tb.innerHTML='<tr><td colspan="4" class="empty">No fills yet — tap Start demo paper</td></tr>';
@@ -432,6 +517,7 @@ function render(d){
       });
     });
   }
+  noteClosedFills(fills);
   drawCurve(d.equity_curve||[]);
   document.getElementById('msg').textContent = 'Updated '+new Date().toLocaleTimeString();
 }
@@ -689,6 +775,65 @@ async function exitFromChart(){
   }
 }
 document.getElementById('chartExit').onclick = exitFromChart;
+
+const MUTE_KEY='paperDashMuteAlerts';
+let lastFillId=null;
+let fillsPrimed=false;
+function alertsMuted(){ return localStorage.getItem(MUTE_KEY)==='1'; }
+function paintMute(){
+  document.getElementById('btnMute').textContent = alertsMuted() ? 'Alerts muted' : 'Alerts on';
+}
+function beep(win){
+  try{
+    const ac=new (window.AudioContext||window.webkitAudioContext)();
+    const o=ac.createOscillator();
+    const g=ac.createGain();
+    o.type='sine'; o.frequency.value = win?660:220;
+    g.gain.value=0.035;
+    o.connect(g); g.connect(ac.destination);
+    o.start();
+    g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime+0.14);
+    o.stop(ac.currentTime+0.16);
+    setTimeout(()=>ac.close(), 250);
+  }catch(e){}
+}
+function toastClose(win, text){
+  const el=document.getElementById('toast');
+  el.className='toast show '+(win?'win':'lose');
+  el.textContent=text;
+  clearTimeout(toastClose._t);
+  toastClose._t=setTimeout(()=>{ el.className='toast'; }, 3200);
+}
+function alertClose(f){
+  if(alertsMuted()) return;
+  const pnl=Number(f.pnl||0);
+  const win=pnl>=0;
+  const text=(win?'Paper trade closed — profit ':'Paper trade closed — loss ')+
+    (f.symbol||'')+'  '+(pnl>0?'+':'')+'$'+money(pnl);
+  toastClose(win, text);
+  beep(win);
+  if(window.Notification && Notification.permission==='granted'){
+    try{ new Notification(win?'Paper profit':'Paper loss', {body:text, silent:true}); }catch(e){}
+  }
+}
+function noteClosedFills(fills){
+  const newest=fills.length?Number(fills[0].id||0):0;
+  if(!fillsPrimed){ lastFillId=newest; fillsPrimed=true; return; }
+  const fresh=fills.filter(f=>Number(f.id||0)>lastFillId);
+  lastFillId=Math.max(lastFillId||0, newest);
+  if(!fresh.length || fresh.length>3) return;
+  fresh.slice().reverse().forEach(alertClose);
+}
+async function toggleMute(){
+  const next=!alertsMuted();
+  localStorage.setItem(MUTE_KEY, next?'1':'0');
+  paintMute();
+  if(!next && window.Notification && Notification.permission==='default'){
+    try{ await Notification.requestPermission(); }catch(e){}
+  }
+}
+document.getElementById('btnMute').onclick = toggleMute;
+paintMute();
 tick(); setInterval(tick, 2000);
 </script>
 </body>

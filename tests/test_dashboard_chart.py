@@ -38,13 +38,20 @@ def test_html_keeps_paper_controls_and_chart():
     html = _INDEX_HTML
     assert "Start demo paper" in html
     assert "Pause trading" in html
-    assert "Exit all open trades" in html
+    assert "Panic / Exit all open trades" in html
+    assert "Resume trading" in html
     assert "Transfer profits to wallet" in html
     assert "disabled" in html
     assert "Coming when live is unlocked" in html
+    assert "More paper actions" not in html
     assert "lightweight-charts" in html
     assert "Tap a trade to open its candle chart" in html
     assert "entry and exit" in html
+    assert "Account value ($)" in html
+    assert "fillsWrap" in html
+    assert "Closed fills" in html
+    assert "Alerts on" in html
+    assert "Alerts muted" in html
     assert 'id="chartExit"' in html
     assert "Closes this paper trade only" in html
     assert "Already closed" in html
@@ -53,7 +60,7 @@ def test_html_keeps_paper_controls_and_chart():
     assert "/api/exit" in html
     assert "place_order" not in html
     assert "LIVE LOCKED" in html
-    assert DASHBOARD_VERSION == "paper-dashboard v4"
+    assert DASHBOARD_VERSION == "paper-dashboard v5"
     assert DASHBOARD_VERSION in html
     assert "{{DASHBOARD_VERSION}}" not in html
 
@@ -223,7 +230,12 @@ def test_handler_chart_and_blocked_live_routes(paper_db, monkeypatch):
         assert snap["dashboard_version"] == DASHBOARD_VERSION
         assert snap["open_trades"]
         assert snap["recent_fills"]
+        assert snap["fills_total"] >= len(snap["recent_fills"])
+        assert snap["fills_limit"] >= 500
         assert "id" in snap["recent_fills"][0]
+        curve = snap["equity_curve"]
+        assert isinstance(curve, list) and len(curve) >= 2
+        assert "t" in curve[0] and "equity" in curve[0]
 
         q = urlencode({"kind": "open", "symbol": "BTCUSDT"})
         chart = json.loads(urlopen(base + "/api/chart?" + q, timeout=12).read())
