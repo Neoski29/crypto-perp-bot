@@ -39,3 +39,7 @@ data/reports/*
 !data/reports/donchian_4h_breakout_ext_365d.md
 !data/reports/htf_trend_pullback_90d.json
 !data/reports/htf_trend_pullback_90d.md
+!data/reports/donchian_90_fund_filter_90d.json
+!data/reports/donchian_90_fund_filter_90d.md
+!data/reports/ema_macd_rsi_4h_confluence_90d.json
+!data/reports/ema_macd_rsi_4h_confluence_90d.md

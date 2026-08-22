@@ -844,16 +844,17 @@ class PerpBot:
                 "taker_fee": self.settings.taker_fee,
                 "maker_fee": self.settings.maker_fee,
             }
-            if strategy_name in ("donchian_4h_breakout", "donchian_4h_breakout_ext", "trend_funding_gate_4h", "htf_trend_pullback"):
+            if strategy_name in ("donchian_4h_breakout", "donchian_4h_breakout_ext", "trend_funding_gate_4h", "htf_trend_pullback", "ema_macd_rsi_4h_confluence", "donchian_90_fund_filter"):
                 _kw["risk_pct"] = 0.02
             self.strategy = build_strategy(strategy_name, **_kw)
         strat_name = getattr(self.strategy, "name", "unknown")
         is_pair = strat_name == "btc_eth_log_spread_mr"
-        is_donchian = strat_name in ("donchian_4h_breakout", "donchian_4h_breakout_ext")
+        is_donchian = strat_name in ("donchian_4h_breakout", "donchian_4h_breakout_ext", "donchian_90_fund_filter")
         is_trend_fg = strat_name == "trend_funding_gate_4h"
         is_htf_pb = strat_name == "htf_trend_pullback"
-        is_4h_channel = is_donchian or is_trend_fg
-        # Pedro override: 4h channel/trend + htf_trend_pullback risk 2% equity
+        is_ema_conf = strat_name == "ema_macd_rsi_4h_confluence"
+        is_4h_channel = is_donchian or is_trend_fg or is_ema_conf
+        # Pedro override: 4h channel/trend + htf pullback risk 2% equity
         if is_4h_channel or is_htf_pb:
             self.settings = self.settings.model_copy(update={"max_risk_pct": 0.02})
             self.risk.max_risk_pct = 0.02
@@ -866,6 +867,8 @@ class PerpBot:
                 "donchian_4h_breakout_ext",
                 "trend_funding_gate_4h",
                 "htf_trend_pullback",
+                "ema_macd_rsi_4h_confluence",
+                "donchian_90_fund_filter",
             )
         hybrid_add = bool(hybrid_add)
         if hasattr(self.strategy, "allow_hybrid_add"):
@@ -888,7 +891,10 @@ class PerpBot:
         # Pair MR: z needs 288; corr (30d) pulled on demand once/day — keep
         # feed lookback modest so bar_context stays cheap if used.
         # Donchian 4h needs ≥20 prior 4h bars → ~20*48 5m + ATR pad
-        if is_trend_fg:
+        if is_ema_conf:
+            # EMA200 on 4h: ≥220*48 + trim pad
+            lb = 12000
+        elif is_trend_fg:
             # EMA200 on 4h needs ≥200*48 5m bars (+pad)
             lb = 11000
         elif is_donchian:
@@ -1122,7 +1128,7 @@ class PerpBot:
                 # ---- 4h Donchian / trend_funding path: long 5m history ----
                 open_syms = list(self.matcher.positions.keys())
                 ordered = list(dict.fromkeys(open_syms + universe))
-                hist_n = 10500 if is_trend_fg else 2200
+                hist_n = 12000 if is_ema_conf else (10500 if is_trend_fg else 2200)
                 for sym in ordered:
                     c5 = feed._history_to(sym, feed.idx, hist_n)
                     if not c5:
@@ -1506,6 +1512,8 @@ class PerpBot:
                 "donchian_4h_breakout_ext",
                 "trend_funding_gate_4h",
                 "htf_trend_pullback",
+                "ema_macd_rsi_4h_confluence",
+                "donchian_90_fund_filter",
             )
             else f"real_paper_{int(days)}d"
         )

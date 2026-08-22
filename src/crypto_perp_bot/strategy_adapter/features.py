@@ -186,3 +186,37 @@ def ema_series(values: Sequence[float], period: int) -> list[float]:
         e = float(values[i]) * k + e * (1.0 - k)
         out[i] = float(e)
     return out
+
+
+def macd_histogram(
+    closes: Sequence[float],
+    fast: int = 12,
+    slow: int = 26,
+    signal: int = 9,
+) -> float:
+    """MACD histogram on last bar: (EMA_fast - EMA_slow) - EMA_signal. 0 if insufficient."""
+    need = slow + signal
+    if len(closes) < need or fast <= 0 or slow <= 0 or signal <= 0 or fast >= slow:
+        return 0.0
+    k_f = 2.0 / (fast + 1.0)
+    k_s = 2.0 / (slow + 1.0)
+    k_sig = 2.0 / (signal + 1.0)
+    # Seed EMAs with SMA
+    ema_f = sum(float(x) for x in closes[:fast]) / fast
+    ema_s = sum(float(x) for x in closes[:slow]) / slow
+    # Advance both to index slow-1 first
+    for i in range(fast, slow):
+        ema_f = float(closes[i]) * k_f + ema_f * (1.0 - k_f)
+    # At i=slow-1 both seeded; macd line starts here
+    macd_line = ema_f - ema_s
+    macd_vals: list[float] = [macd_line]
+    for i in range(slow, len(closes)):
+        ema_f = float(closes[i]) * k_f + ema_f * (1.0 - k_f)
+        ema_s = float(closes[i]) * k_s + ema_s * (1.0 - k_s)
+        macd_vals.append(ema_f - ema_s)
+    if len(macd_vals) < signal:
+        return 0.0
+    sig = sum(macd_vals[:signal]) / signal
+    for v in macd_vals[signal:]:
+        sig = float(v) * k_sig + sig * (1.0 - k_sig)
+    return float(macd_vals[-1] - sig)
