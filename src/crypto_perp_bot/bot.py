@@ -839,16 +839,28 @@ class PerpBot:
 
         # Optional strategy swap for this harness run
         if strategy_name:
-            self.strategy = build_strategy(
-                strategy_name,
-                leverage=float(fixed_leverage),
-                taker_fee=self.settings.taker_fee,
-                maker_fee=self.settings.maker_fee,
-            )
+            _kw: dict = {
+                "leverage": float(fixed_leverage),
+                "taker_fee": self.settings.taker_fee,
+                "maker_fee": self.settings.maker_fee,
+            }
+            if strategy_name == "donchian_4h_breakout":
+                _kw["risk_pct"] = 0.02
+            self.strategy = build_strategy(strategy_name, **_kw)
         strat_name = getattr(self.strategy, "name", "unknown")
         is_pair = strat_name == "btc_eth_log_spread_mr"
+        is_donchian = strat_name == "donchian_4h_breakout"
+        # Pedro override: donchian_4h_breakout risks 2% equity (default elsewhere 1%)
+        if is_donchian:
+            self.settings = self.settings.model_copy(update={"max_risk_pct": 0.02})
+            self.risk.max_risk_pct = 0.02
         if hybrid_add is None:
-            hybrid_add = strat_name not in ("funding_extreme_fade", "btc_eth_log_spread_mr", "vwap_bounce_vol")
+            hybrid_add = strat_name not in (
+                "funding_extreme_fade",
+                "btc_eth_log_spread_mr",
+                "vwap_bounce_vol",
+                "donchian_4h_breakout",
+            )
         hybrid_add = bool(hybrid_add)
         if hasattr(self.strategy, "allow_hybrid_add"):
             self.strategy.allow_hybrid_add = hybrid_add
@@ -869,7 +881,13 @@ class PerpBot:
         )
         # Pair MR: z needs 288; corr (30d) pulled on demand once/day — keep
         # feed lookback modest so bar_context stays cheap if used.
-        lb = 400 if is_pair else 300
+        # Donchian 4h needs ≥20 prior 4h bars → ~20*48 5m + ATR pad
+        if is_donchian:
+            lb = 2500
+        elif is_pair:
+            lb = 400
+        else:
+            lb = 300
         feed = RealHistoricalFeed(
             histories, symbols=symbols, lookback_5m=lb, warmup=lb
         )
@@ -1088,6 +1106,125 @@ class PerpBot:
                             live["entry"] = fill.price
                             live["original_size_usd"] = intent.size_usd
                         tallies["opened"] += 1
+            elif is_donchian:
+                # ---- Donchian 4h path: long 5m history, no 15m/1d resample ----
+                open_syms = list(self.matcher.positions.keys())
+                ordered = list(dict.fromkeys(open_syms + universe))
+                for sym in ordered:
+                    c5 = feed._history_to(sym, feed.idx, 2200)
+                    if not c5:
+                        continue
+                    fr = feed.funding_rate_at(sym)
+                    book = feed.snapshot(sym, funding_rate=fr)
+                    last = c5[-1].close
+                    half = (
+                        book.mid * (book.spread_bps / 10_000.0) / 2.0 if book.mid else 0.0
+                    )
+                    from crypto_perp_bot.models import OrderBookSnapshot as _OBS
+
+                    book = _OBS(
+                        symbol=book.symbol,
+                        bid=last - half,
+                        ask=last + half,
+                        bid_depth_10bps_usd=book.bid_depth_10bps_usd,
+                        ask_depth_10bps_usd=book.ask_depth_10bps_usd,
+                        volume_24h_usd=book.volume_24h_usd,
+                        funding_rate=fr,
+                        ts=book.ts,
+                    )
+                    candle = c5[-1]
+                    prev_close = c5[-2].close if len(c5) >= 2 else None
+                    pos = self.matcher.positions.get(sym)
+                    intents = self.strategy.on_bar(
+                        sym,
+                        c5,
+                        book,
+                        position=pos,
+                        unlocked_leverage=fixed_leverage,
+                        clock=feed.clock,
+                    )
+                    if pos is not None:
+                        self._sync_trail_from_strategy(sym)
+
+                    sized = []
+                    for intent in intents:
+                        if intent.action == IntentAction.OPEN:
+                            if max_positions <= len(self.matcher.positions):
+                                tallies["rejected"] += 1
+                                continue
+                            if self.matcher.positions:
+                                tallies["rejected"] += 1
+                                continue
+                            intent.leverage = float(fixed_leverage)
+                            intent.size_usd = self._size_usd_for_1pct_risk(
+                                self.equity,
+                                intent.entry_price,
+                                intent.stop_price,
+                                is_maker=intent.is_maker,
+                            )
+                            if intent.size_usd <= 0:
+                                tallies["rejected"] += 1
+                                continue
+                            from crypto_perp_bot.risk_engine.engine import edge_survives_fees
+
+                            if intent.expected_edge_bps > 0 and not edge_survives_fees(
+                                intent.expected_edge_bps,
+                                intent.is_maker,
+                                self.settings.maker_fee,
+                                self.settings.taker_fee,
+                            ):
+                                tallies["rejected"] += 1
+                                continue
+                        sized.append(intent)
+
+                    for intent in sized:
+                        if intent.action == IntentAction.OPEN:
+                            ok, _reason, _pos, fill = self.matcher.try_open(
+                                intent,
+                                self.equity,
+                                book=book,
+                                halted=self.kill.halted,
+                                bar=candle,
+                                prev_close=prev_close,
+                            )
+                            if ok and fill is not None:
+                                self.equity -= fill.fee
+                                self._open_entry_fees[sym] = fill.fee
+                                live = getattr(self.strategy, "_live", {}).get(sym)
+                                if live is not None:
+                                    live["entry"] = fill.price
+                                    live["original_size_usd"] = intent.size_usd
+                                    # Re-anchor fixed hard stop from fill (no trail)
+                                    atr = float(live.get("atr_4h") or 0.0)
+                                    if atr > 0 and fill.price > 0:
+                                        from crypto_perp_bot.strategy_adapter.donchian_4h_breakout import (
+                                            hard_stop_price,
+                                        )
+
+                                        stop, dist = hard_stop_price(
+                                            intent.side, fill.price, atr
+                                        )
+                                        if dist > 0:
+                                            live["effective_stop"] = stop
+                                            live["stop_distance"] = dist
+                                            pos2 = self.matcher.positions.get(sym)
+                                            if pos2 is not None:
+                                                pos2.trail_stop = stop
+                                                for leg in pos2.legs:
+                                                    leg.stop_price = stop
+                                tallies["opened"] += 1
+                            else:
+                                tallies["rejected"] += 1
+                        elif intent.action == IntentAction.CLOSE:
+                            trade = self._realize_close(sym, book, meta=intent.meta)
+                            if trade:
+                                tallies["closed"] += 1
+                                run_pnls.append(float(trade["pnl"]))
+                                run_fees.append(float(trade["fees"]))
+                                run_trades.append(trade)
+                            else:
+                                tallies["rejected"] += 1
+
             else:
                 # ---- Single-symbol path (existing) ----
                 open_syms = list(self.matcher.positions.keys())
@@ -1331,6 +1468,7 @@ class PerpBot:
                 "maker": self.settings.maker_fee,
                 "taker": self.settings.taker_fee,
             },
+            "max_risk_pct": self.settings.max_risk_pct,
             "live_orders": False,
             "note": (
                 "Real-data paper harness — pass/fail does not unlock live. "
@@ -1347,7 +1485,12 @@ class PerpBot:
         )
         stem = report_stem or (
             f"{strat_name}_{int(days)}d"
-            if strat_name in ("funding_extreme_fade", "btc_eth_log_spread_mr", "vwap_bounce_vol")
+            if strat_name in (
+                "funding_extreme_fade",
+                "btc_eth_log_spread_mr",
+                "vwap_bounce_vol",
+                "donchian_4h_breakout",
+            )
             else f"real_paper_{int(days)}d"
         )
         paths = write_reports(report, report_dir, stem=stem)

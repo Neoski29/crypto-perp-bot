@@ -31,3 +31,5 @@ data/reports/*
 !data/reports/btc_eth_log_spread_mr_90d.md
 !data/reports/vwap_bounce_vol_90d.json
 !data/reports/vwap_bounce_vol_90d.md
+!data/reports/donchian_4h_breakout_90d.json
+!data/reports/donchian_4h_breakout_90d.md
