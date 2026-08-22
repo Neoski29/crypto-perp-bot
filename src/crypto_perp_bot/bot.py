@@ -15,6 +15,7 @@ from crypto_perp_bot.metrics.sharpe import sharpe_stub
 from crypto_perp_bot.models import IntentAction, Position, PositionLeg, Side
 from crypto_perp_bot.persistence.store import Store
 from crypto_perp_bot.risk_engine.engine import RiskEngine
+from crypto_perp_bot.strategy_adapter import build_strategy
 from crypto_perp_bot.strategy_adapter.vwap_funding import VwapFundingStrategy
 
 # 5m bars per calendar day
@@ -28,6 +29,8 @@ class PerpBot:
         *,
         feed: Optional[PaperFeed] = None,
         seed: int = 42,
+        strategy_name: str = "vwap_funding_ab",
+        strategy: Optional[Any] = None,
     ) -> None:
         self.settings = settings or get_settings()
         if self.settings.execution_mode != "paper":
@@ -64,11 +67,15 @@ class PerpBot:
             every_closes=self.settings.learn_every_closes,
             every_days=self.settings.learn_every_days,
         )
-        # Default: Mr Market Setup A/B (vwap_funding_ab). Placeholder kept for smoke imports.
-        self.strategy = VwapFundingStrategy(
-            leverage=min(3.0, unlocked),
-            taker_fee=self.settings.taker_fee,
-        )
+        # Strategy selected by name (default vwap_funding_ab; funding_extreme_fade for retest).
+        if strategy is not None:
+            self.strategy = strategy
+        else:
+            self.strategy = build_strategy(
+                strategy_name,
+                leverage=min(3.0, unlocked),
+                taker_fee=self.settings.taker_fee,
+            )
         # Reload persisted learning knobs onto the live strategy (restarts).
         self.learning.apply_to_strategy(self.strategy)
 
@@ -774,10 +781,16 @@ class PerpBot:
         report_dir: Optional[Any] = None,
         fixed_leverage: float = 3.0,
         max_positions: int = 1,
+        hybrid_add: Optional[bool] = None,
+        prefer: str = "okx",
+        report_stem: Optional[str] = None,
+        equity_start: Optional[float] = None,
+        strategy_name: Optional[str] = None,
     ) -> dict[str, Any]:
         """
         Real-data paper harness (USDT-M historical bars, honest fees).
-        Staged leverage unlocks OFF (fixed 3×). Max 1 position. Hybrid add ON.
+        Staged leverage unlocks OFF (fixed 3×). Max 1 position.
+        Hybrid add defaults ON for vwap_funding_ab, OFF for funding_extreme_fade.
         Does NOT unlock live.
         """
         from pathlib import Path as _Path
@@ -818,10 +831,25 @@ class PerpBot:
             every_closes=self.settings.learn_every_closes,
             every_days=self.settings.learn_every_days,
         )
-        # Pedro hard lock: real harness always $1000 start
-        self.settings = self.settings.model_copy(update={"paper_equity": 1_000.0})
-        self.equity = 1_000.0
+        # Equity start (CLI --equity); default $1000 hard lock for real harness
+        eq0 = float(equity_start if equity_start is not None else 1_000.0)
+        self.settings = self.settings.model_copy(update={"paper_equity": eq0})
+        self.equity = eq0
         self.day_start_equity = self.equity
+
+        # Optional strategy swap for this harness run
+        if strategy_name:
+            self.strategy = build_strategy(
+                strategy_name,
+                leverage=float(fixed_leverage),
+                taker_fee=self.settings.taker_fee,
+            )
+        strat_name = getattr(self.strategy, "name", "unknown")
+        if hybrid_add is None:
+            hybrid_add = strat_name != "funding_extreme_fade"
+        hybrid_add = bool(hybrid_add)
+        if hasattr(self.strategy, "allow_hybrid_add"):
+            self.strategy.allow_hybrid_add = hybrid_add
         self.kill.halted = False
         self.kill.halt_reason = ""
         # Fixed 3× — staged unlocks OFF
@@ -830,8 +858,10 @@ class PerpBot:
         self._sim_bars_done = 0
         self.persist_runtime()
 
-        histories = load_universe_history(symbols, days=days, cache_dir=cache_dir)
-        feed = RealHistoricalFeed(histories, symbols=symbols, lookback_5m=120, warmup=120)
+        histories = load_universe_history(
+            symbols, days=days, cache_dir=cache_dir, prefer=prefer
+        )
+        feed = RealHistoricalFeed(histories, symbols=symbols, lookback_5m=300, warmup=300)
         self.feed = feed
 
         closed_start = self.store.closed_trade_count()
@@ -892,6 +922,8 @@ class PerpBot:
                     price_change_1h=ctx["price_change_1h"],
                     position=pos,
                     unlocked_leverage=fixed_leverage,
+                    funding_stamps=ctx.get("funding_stamps"),
+                    clock=ctx.get("clock") or feed.clock,
                 )
                 if pos is not None:
                     self._sync_trail_from_strategy(sym)
@@ -961,6 +993,9 @@ class PerpBot:
                         else:
                             tallies["rejected"] += 1
                     elif intent.action == IntentAction.ADD:
+                        if not hybrid_add:
+                            tallies["rejected"] += 1
+                            continue
                         pos = self.matcher.positions.get(sym)
                         if pos is None:
                             tallies["rejected"] += 1
@@ -1048,7 +1083,9 @@ class PerpBot:
             "fixed_leverage": fixed_leverage,
             "max_positions": max_positions,
             "staged_unlocks": False,
-            "hybrid_add": True,
+            "hybrid_add": hybrid_add,
+            "strategy": strat_name,
+            "data_prefer": prefer,
             "funding_paid_net": round(funding_paid, 4),
             "bars_run": bars_run,
             "decision_bars_available": decision_bars,
@@ -1073,7 +1110,12 @@ class PerpBot:
             data_quality=dq,
             meta=meta,
         )
-        paths = write_reports(report, report_dir, stem=f"real_paper_{int(days)}d")
+        stem = report_stem or (
+            f"{strat_name}_{int(days)}d"
+            if strat_name == "funding_extreme_fade"
+            else f"real_paper_{int(days)}d"
+        )
+        paths = write_reports(report, report_dir, stem=stem)
         report["report_paths"] = paths
         report["equity_curve_summary"] = {
             "points": len(equity_curve),
@@ -1092,7 +1134,7 @@ class PerpBot:
         report["live_orders"] = False
         report["feed_note"] = meta["note"]
         # rewrite latest with aliases included
-        write_reports(report, report_dir, stem=f"real_paper_{int(days)}d")
+        write_reports(report, report_dir, stem=stem)
         return report
 
     # Public alias used by CLI

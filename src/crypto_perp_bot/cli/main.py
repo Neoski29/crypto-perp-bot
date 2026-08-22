@@ -204,16 +204,35 @@ def _run_sim(
         console.print(f"[dim]{summary['feed_note']}[/dim]")
 
 
-def _run_real(days: float, symbols: list[str], flatten: bool, force_refresh: bool) -> None:
+def _run_real(
+    days: float,
+    symbols: list[str],
+    flatten: bool,
+    force_refresh: bool,
+    *,
+    strategy: str = "vwap_funding_ab",
+    equity: float = 1000.0,
+) -> None:
     _ = force_refresh  # historical loader uses cache; delete data/raw to refresh
     console.print(
-        f"[bold]Real-data paper harness[/bold] days={days} symbols={','.join(symbols)}"
+        f"[bold]Real-data paper harness[/bold] days={days} symbols={','.join(symbols)} "
+        f"strategy={strategy} equity={equity}"
     )
-    bot = _bot(seed=0)
+    prefer = "okx" if strategy == "funding_extreme_fade" else "mexc"
+    bot = _bot(seed=0, strategy_name=strategy)
     summary = bot.run_paper_real(
         days=float(days),
         symbols=symbols,
         flatten_at_end=flatten,
+        strategy_name=strategy,
+        equity_start=float(equity),
+        prefer=prefer,
+        hybrid_add=(strategy != "funding_extreme_fade"),
+        report_stem=(
+            f"{strategy}_{int(days)}d"
+            if strategy == "funding_extreme_fade"
+            else None
+        ),
     )
     console.print_json(data=summary)
     gate = summary.get("gate") or {}
@@ -267,6 +286,19 @@ def _run_real(days: float, symbols: list[str], flatten: bool, force_refresh: boo
 @click.option(
     "--force-refresh", is_flag=True, help="Bypass data/raw cache and refetch"
 )
+@click.option(
+    "--strategy",
+    default="vwap_funding_ab",
+    show_default=True,
+    help="Strategy name (vwap_funding_ab | funding_extreme_fade)",
+)
+@click.option(
+    "--equity",
+    default=1000.0,
+    show_default=True,
+    type=float,
+    help="Starting paper equity for --real harness",
+)
 def paper_run_cmd(
     days: float | None,
     bars: int | None,
@@ -275,6 +307,8 @@ def paper_run_cmd(
     real: bool,
     symbols: str,
     force_refresh: bool,
+    strategy: str,
+    equity: float,
 ) -> None:
     """Multi-day paper smoke. Use --real for historical USDT-M (honest fees)."""
     if real:
@@ -286,6 +320,8 @@ def paper_run_cmd(
             symbols=syms,
             flatten=not no_flatten,
             force_refresh=force_refresh,
+            strategy=strategy,
+            equity=float(equity),
         )
         return
     if bars is None and days is None:

@@ -597,18 +597,23 @@ def load_symbol_history(
 
     funding: list[FundingStamp] = []
     funding_source = "none"
-    try:
-        funding, funding_source = fetch_mexc_funding_history(
-            symbol, days=days, cache_dir=cache_dir
-        )
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"funding_mexc: {exc}")
+    funding_order = ["okx", "mexc"] if prefer == "okx" else ["mexc", "okx"]
+    for fname in funding_order:
         try:
-            funding, funding_source = _fetch_okx_funding(
-                symbol, days=days, cache_dir=cache_dir
-            )
-        except Exception as exc2:  # noqa: BLE001
-            errors.append(f"funding_okx: {exc2}")
+            if fname == "mexc":
+                funding, funding_source = fetch_mexc_funding_history(
+                    symbol, days=days, cache_dir=cache_dir
+                )
+            else:
+                funding, funding_source = _fetch_okx_funding(
+                    symbol, days=days, cache_dir=cache_dir
+                )
+            if funding:
+                break
+            errors.append(f"funding_{fname}: empty")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"funding_{fname}: {exc}")
+            funding = []
 
     hist = SymbolHistory(
         symbol=symbol,
@@ -692,10 +697,13 @@ def load_universe_history(
     *,
     days: float = 90.0,
     cache_dir: Optional[Path] = None,
+    prefer: str = "mexc",
 ) -> dict[str, SymbolHistory]:
     out: dict[str, SymbolHistory] = {}
     for sym in symbols:
-        out[sym] = load_symbol_history(sym, days=days, cache_dir=cache_dir)
+        out[sym] = load_symbol_history(
+            sym, days=days, cache_dir=cache_dir, prefer=prefer
+        )
     return out
 
 

@@ -25,3 +25,5 @@ data/reports/*
 !data/reports/harness_summary.json
 !data/reports/real_paper_90d.json
 !data/reports/real_paper_90d.md
+!data/reports/funding_extreme_fade_90d.json
+!data/reports/funding_extreme_fade_90d.md

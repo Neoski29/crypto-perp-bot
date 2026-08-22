@@ -194,7 +194,9 @@ class RealHistoricalFeed:
         funding_rate: Optional[float] = None,
         spread_bps: Optional[float] = None,
     ) -> dict[str, Any]:
-        c5 = self._history_to(symbol, self.idx, max(self.lookback_5m, 60))
+        # Need ≥288 bars for session/24h VWAP; keep long history available.
+        n_5m = max(self.lookback_5m, 300)
+        c5 = self._history_to(symbol, self.idx, n_5m)
         c15 = resample_ohlcv(c5, 3)[-48:]
         c5_long = self._history_to(symbol, self.idx, max(288 * 40, 60))
         c1d = resample_ohlcv(c5_long, 288)[-40:]
@@ -229,6 +231,12 @@ class RealHistoricalFeed:
             px_chg = (c5[-1].close - c5[-13].close) / c5[-13].close
         else:
             px_chg = 0.0
+        stamps = list(self._funding_by_sym.get(symbol) or [])
+        nxt = None
+        for s in stamps:
+            if s.ts > self.clock:
+                nxt = s.ts
+                break
         return {
             "candles_5m": c5,
             "candles_15m": c15,
@@ -241,6 +249,9 @@ class RealHistoricalFeed:
             "price_change_1h": px_chg,
             "bar": c5[-1] if c5 else None,
             "prev_close": c5[-2].close if len(c5) >= 2 else None,
+            "funding_stamps": stamps,
+            "next_funding_ts": nxt,
+            "clock": self.clock,
         }
 
     def data_quality(self) -> dict[str, Any]:

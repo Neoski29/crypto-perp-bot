@@ -111,3 +111,52 @@ def dist_vwap_bps(close: float, vwap: float) -> float:
     if vwap <= 0:
         return 0.0
     return (close - vwap) / vwap * 10_000.0
+
+
+def rolling_vwap(candles: Sequence[Candle], bars: int = 288) -> float:
+    """Volume-weighted typical price over the last `bars` (default 24h of 5m)."""
+    if not candles:
+        return 0.0
+    window = list(candles[-bars:]) if bars > 0 else list(candles)
+    cum_pv = 0.0
+    cum_v = 0.0
+    for c in window:
+        typical = (c.high + c.low + c.close) / 3.0
+        vol = max(0.0, c.volume)
+        cum_pv += typical * vol
+        cum_v += vol
+    if cum_v <= 0:
+        return float(window[-1].close)
+    return cum_pv / cum_v
+
+
+def session_or_rolling_vwap(candles: Sequence[Candle], *, min_session_bars: int = 12) -> float:
+    """Prefer UTC session VWAP; fall back to rolling 24h when session is too short."""
+    if not candles:
+        return 0.0
+    series = session_vwap_series(candles)
+    # Count bars belonging to the current UTC session
+    cur_day = _utc_date(candles[-1].ts)
+    session_n = 0
+    for c in reversed(candles):
+        if _utc_date(c.ts) != cur_day:
+            break
+        session_n += 1
+    if session_n >= min_session_bars and series:
+        return float(series[-1])
+    return rolling_vwap(candles, 288)
+
+
+def percentile(values: Sequence[float], pct: float) -> float:
+    """Linear-interpolation percentile; pct in [0, 100]."""
+    if not values:
+        return 0.0
+    xs = sorted(float(v) for v in values)
+    if len(xs) == 1:
+        return xs[0]
+    p = max(0.0, min(100.0, float(pct)))
+    k = (len(xs) - 1) * (p / 100.0)
+    lo = int(k)
+    hi = min(lo + 1, len(xs) - 1)
+    w = k - lo
+    return xs[lo] * (1.0 - w) + xs[hi] * w
