@@ -10,19 +10,30 @@ from crypto_perp_bot.execution.paper import PaperMatcher
 from crypto_perp_bot.kill_switch.switch import KillSwitch
 from crypto_perp_bot.learning_loop.loop import LearningLoop
 from crypto_perp_bot.market_data.feed import PaperFeed, select_universe, passes_universe_gates
+from crypto_perp_bot.metrics.sharpe import sharpe_stub
+from crypto_perp_bot.models import IntentAction, Side
 from crypto_perp_bot.persistence.store import Store
 from crypto_perp_bot.risk_engine.engine import RiskEngine
 from crypto_perp_bot.strategy_adapter.vwap_funding import VwapFundingStrategy
 
+# 5m bars per calendar day
+BARS_PER_DAY = 24 * 12  # 288
+
 
 class PerpBot:
-    def __init__(self, settings: Optional[Settings] = None) -> None:
+    def __init__(
+        self,
+        settings: Optional[Settings] = None,
+        *,
+        feed: Optional[PaperFeed] = None,
+        seed: int = 42,
+    ) -> None:
         self.settings = settings or get_settings()
         if self.settings.execution_mode != "paper":
             # Soft note: live placement still blocked in MexcClientStub
             pass
         self.store = Store(self.settings.resolved_db_path())
-        self.feed = PaperFeed()
+        self.feed = feed if feed is not None else PaperFeed(seed=seed)
         self.risk = RiskEngine(
             max_risk_pct=self.settings.max_risk_pct,
             hard_cap_leverage=self.settings.hard_cap_leverage,
@@ -63,6 +74,8 @@ class PerpBot:
         eq = self.store.get_float("equity", self.settings.paper_equity)
         self.equity = eq
         self.day_start_equity = self.store.get_float("day_start_equity", eq)
+        self._sim_bars_done = self.store.get_int("sim_bars_done", 0)
+        self._open_entry_fees: dict[str, float] = {}
 
     def persist_runtime(self) -> None:
         self.store.set_meta("equity", str(self.equity))
@@ -70,7 +83,49 @@ class PerpBot:
         self.store.set_meta("unlocked_leverage", str(self.risk.unlocked_leverage))
         self.store.set_meta("halted", "true" if self.kill.halted else "false")
         self.store.set_meta("halt_reason", self.kill.halt_reason)
+        self.store.set_meta("sim_bars_done", str(self._sim_bars_done))
         self.learning.save()
+
+    def _open_positions_summary(self) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for sym, pos in self.matcher.positions.items():
+            book = self.feed.snapshot(sym)
+            mark = book.mid
+            if pos.side == Side.LONG:
+                upnl = (mark - pos.avg_entry) * pos.total_size
+            else:
+                upnl = (pos.avg_entry - mark) * pos.total_size
+            rows.append(
+                {
+                    "symbol": sym,
+                    "side": pos.side.value,
+                    "entry": round(pos.avg_entry, 6),
+                    "size": round(pos.total_size, 8),
+                    "leverage": pos.leverage,
+                    "stop": round(pos.effective_stop, 6),
+                    "mark": round(mark, 6),
+                    "upnl": round(upnl, 4),
+                    "add_count": pos.add_count,
+                    "profit_locked": pos.profit_locked,
+                }
+            )
+        return rows
+
+    def _sharpe_status(self) -> dict[str, Any]:
+        pnls = self.store.list_closed_pnls_chrono()
+        initial = self.settings.paper_equity
+        value, reason = sharpe_stub(pnls, initial_equity=initial)
+        return {
+            "value": None if value is None else round(float(value), 4),
+            "n_a": value is None,
+            "reason": reason,
+            "n_trades": len(pnls),
+            "paper_gate_threshold": 1.0,
+            "note": (
+                "display stub only — paper-gate Sharpe≥1 is a separate ops checklist, "
+                "not auto-passed here"
+            ),
+        }
 
     def status(self) -> dict[str, Any]:
         universe = select_universe(
@@ -79,6 +134,8 @@ class PerpBot:
             max_spread_bps=self.settings.max_spread_bps,
             min_depth_usd=self.settings.min_depth_usd_10bps,
         )
+        opens = self._open_positions_summary()
+        sharpe = self._sharpe_status()
         return {
             "execution_mode": self.settings.execution_mode,
             "equity": self.equity,
@@ -93,7 +150,10 @@ class PerpBot:
                 "taker": self.settings.taker_fee,
             },
             "closed_trades": self.store.closed_trade_count(),
-            "open_positions": list(self.matcher.positions.keys()),
+            "open_positions": opens,
+            "open_position_count": len(opens),
+            "sharpe_stub": sharpe,
+            "sim_bars_done": self._sim_bars_done,
             "universe": universe,
             "strategy": self.strategy.name,
             "learning": self.learning.state.to_dict(),
@@ -185,11 +245,286 @@ class PerpBot:
         self.persist_runtime()
         return out
 
+    def _funding_for_bar(self, bar_index: int) -> float:
+        """Deterministic mild funding oscillation so Setup B can fire in long sims."""
+        # ~8h funding epochs → 96 five-minute bars
+        phase = (bar_index % 96) / 96.0
+        # Range roughly [-0.0012, +0.0012]
+        import math
+
+        return 0.0012 * math.sin(2.0 * math.pi * phase)
+
+    def _sync_trail_from_strategy(self, symbol: str) -> None:
+        """Apply never-widen trail from strategy live meta onto the paper position."""
+        pos = self.matcher.positions.get(symbol)
+        if pos is None:
+            return
+        live = getattr(self.strategy, "_live", {}).get(symbol) or {}
+        proposed = live.get("effective_stop")
+        if proposed is None:
+            return
+        dec = self.risk.validate_stop_update(pos, float(proposed))
+        if not dec.approved:
+            return
+        pos.trail_stop = float(proposed)
+        # +1R BE+fees path → treat as profit banked for hybrid-add eligibility
+        entry = float(live.get("entry", pos.avg_entry))
+        stop_distance = float(live.get("stop_distance") or 0.0)
+        if stop_distance > 0 and entry > 0:
+            book_mid = self.feed.mid(symbol)
+            if pos.side == Side.LONG:
+                r_now = (book_mid - entry) / stop_distance
+            else:
+                r_now = (entry - book_mid) / stop_distance
+            if r_now >= 1.0:
+                pos.profit_locked = True
+
+    def _realize_close(self, symbol: str, book, meta: Optional[dict] = None) -> Optional[dict]:
+        pos = self.matcher.positions.get(symbol)
+        if pos is None:
+            return None
+        entry = pos.avg_entry
+        size = pos.total_size
+        side = pos.side
+        lev = pos.leverage
+        entry_fee = self._open_entry_fees.pop(symbol, 0.0)
+        fill = self.matcher.close_position(symbol, book)
+        if fill is None:
+            return None
+        if side == Side.LONG:
+            gross = (fill.price - entry) * size
+        else:
+            gross = (entry - fill.price) * size
+        fees = entry_fee + fill.fee
+        pnl = gross - fill.fee  # entry fee already removed from equity at open
+        # Net equity impact at close is gross - exit fee (entry fee already deducted)
+        self.equity += gross - fill.fee
+        trade = {
+            "symbol": symbol,
+            "side": side.value,
+            "entry": entry,
+            "exit": fill.price,
+            "size": size,
+            "pnl": pnl,  # after fees (entry+exit reflected vs equity path)
+            "fees": fees,
+            "leverage": lev,
+            "meta": meta or {},
+        }
+        # Store net-of-all-fees PnL for Sharpe (subtract entry fee from recorded pnl)
+        trade["pnl"] = gross - fees
+        self.store.record_closed_trade(trade)
+        if symbol in getattr(self.strategy, "_live", {}):
+            self.strategy._live.pop(symbol, None)
+        return trade
+
+    def _execute_intents(self, symbol: str, intents, book) -> dict[str, int]:
+        stats = {"opened": 0, "closed": 0, "added": 0, "rejected": 0}
+        for intent in intents:
+            if intent.action == IntentAction.OPEN:
+                if symbol in self.matcher.positions:
+                    stats["rejected"] += 1
+                    continue
+                ok, _reason, _pos, fill = self.matcher.try_open(
+                    intent, self.equity, book=book, halted=self.kill.halted
+                )
+                if ok and fill is not None:
+                    self.equity -= fill.fee
+                    self._open_entry_fees[symbol] = fill.fee
+                    stats["opened"] += 1
+                else:
+                    stats["rejected"] += 1
+            elif intent.action == IntentAction.CLOSE:
+                trade = self._realize_close(symbol, book, meta=intent.meta)
+                if trade:
+                    stats["closed"] += 1
+                else:
+                    stats["rejected"] += 1
+            elif intent.action == IntentAction.ADD:
+                pos = self.matcher.positions.get(symbol)
+                if pos is None:
+                    stats["rejected"] += 1
+                    continue
+                tighter = pos.effective_stop
+                ok, _reason, _pos, fill = self.matcher.try_add(
+                    intent,
+                    self.equity,
+                    book,
+                    funding_adverse=False,
+                    profit_banked=pos.profit_locked,
+                    tighter_trail=tighter,
+                )
+                if ok and fill is not None:
+                    self.equity -= fill.fee
+                    self._open_entry_fees[symbol] = (
+                        self._open_entry_fees.get(symbol, 0.0) + fill.fee
+                    )
+                    stats["added"] += 1
+                else:
+                    stats["rejected"] += 1
+            else:
+                stats["rejected"] += 1
+        return stats
+
+    def process_bar(self, *, bar_index: int = 0) -> dict[str, Any]:
+        """One 5m bar: advance feed, run strategy+risk+paper matcher for universe."""
+        if self.kill.halted:
+            return {"halted": True, "reason": self.kill.halt_reason}
+
+        self.feed.advance(1)
+        funding = self._funding_for_bar(bar_index)
+        universe = select_universe(
+            self.feed,
+            closed_trade_count=self.store.closed_trade_count(),
+            max_spread_bps=self.settings.max_spread_bps,
+            min_depth_usd=self.settings.min_depth_usd_10bps,
+        )
+        # Always manage open symbols even if temporarily outside universe
+        symbols = list(dict.fromkeys(list(universe) + list(self.matcher.positions.keys())))
+
+        tallies = {"opened": 0, "closed": 0, "added": 0, "rejected": 0}
+        for sym in symbols:
+            ctx = self.feed.bar_context(sym, funding_rate=funding)
+            pos = self.matcher.positions.get(sym)
+            intents = self.strategy.on_bar(
+                sym,
+                ctx["candles_5m"],
+                ctx["book"],
+                open_interest=ctx["open_interest"],
+                oi_prev=ctx["oi_prev"],
+                oi_change_pct=ctx["oi_change_pct"],
+                candles_15m=ctx["candles_15m"],
+                candles_1d=ctx["candles_1d"],
+                price_change_1h=ctx["price_change_1h"],
+                position=pos,
+                unlocked_leverage=self.risk.unlocked_leverage,
+            )
+            # Sync trail before executing closes (manage_open already updated live meta)
+            if pos is not None:
+                self._sync_trail_from_strategy(sym)
+            s = self._execute_intents(sym, intents, ctx["book"])
+            for k, v in s.items():
+                tallies[k] += v
+
+        # Daily loss circuit (paper)
+        if self.kill.check_daily_loss(self.equity, self.day_start_equity):
+            books = {
+                sym: self.feed.snapshot(sym) for sym in list(self.matcher.positions.keys())
+            }
+            for sym in list(self.matcher.positions.keys()):
+                self._realize_close(sym, books.get(sym), meta={"reason": "daily_kill"})
+            self.kill.execute(lambda _b: [], {}, self.kill.halt_reason or "daily loss")
+
+        # Learning may fire when 30 closes hit during sim
+        learn = self.learning.review_if_due(
+            self.store.closed_trade_count(),
+            strategy=self.strategy,
+        )
+
+        # Roll day_start every BARS_PER_DAY sim bars
+        self._sim_bars_done += 1
+        if self._sim_bars_done % BARS_PER_DAY == 0:
+            self.day_start_equity = self.equity
+
+        self.persist_runtime()
+        return {
+            "bar_index": bar_index,
+            "funding": funding,
+            "universe": universe,
+            "equity": self.equity,
+            "closed_trades": self.store.closed_trade_count(),
+            "open_positions": list(self.matcher.positions.keys()),
+            "tallies": tallies,
+            "learning": learn,
+            "halted": self.kill.halted,
+        }
+
+    def run_paper(
+        self,
+        *,
+        bars: Optional[int] = None,
+        days: Optional[float] = None,
+        seed: Optional[int] = None,
+        warmup: int = 60,
+        flatten_at_end: bool = True,
+    ) -> dict[str, Any]:
+        """Same as run_paper but with accurate bars_run counter."""
+        if bars is None and days is None:
+            days = 1.0
+        if bars is None:
+            bars = int(round(float(days) * BARS_PER_DAY))
+        if bars < 1:
+            raise ValueError("bars must be >= 1")
+
+        if seed is not None:
+            self.feed = PaperFeed(seed=seed)
+
+        eq_start = self.equity
+        closed_start = self.store.closed_trade_count()
+        self.feed.ensure_history_all(n=max(warmup, 60))
+
+        bars_run = 0
+        learning_events = 0
+        for i in range(bars):
+            if self.kill.halted:
+                break
+            rec = self.process_bar(bar_index=i)
+            bars_run += 1
+            if rec.get("learning"):
+                learning_events += 1
+
+        flattened = 0
+        if flatten_at_end and self.matcher.positions:
+            books = {
+                sym: self.feed.snapshot(sym) for sym in list(self.matcher.positions.keys())
+            }
+            for sym in list(self.matcher.positions.keys()):
+                t = self._realize_close(
+                    sym, books.get(sym), meta={"reason": "sim_end_flatten"}
+                )
+                if t:
+                    flattened += 1
+            self.persist_runtime()
+
+        pnls = self.store.list_closed_pnls_chrono()
+        sharpe_val, sharpe_reason = sharpe_stub(
+            pnls, initial_equity=self.settings.paper_equity
+        )
+        return {
+            "bars_requested": bars,
+            "bars_run": bars_run,
+            "days_equiv": round(bars / BARS_PER_DAY, 4),
+            "seed": seed if seed is not None else getattr(self.feed, "seed", None),
+            "equity_start": round(eq_start, 4),
+            "equity_end": round(self.equity, 4),
+            "pnl_total": round(self.equity - eq_start, 4),
+            "closed_trades_start": closed_start,
+            "closed_trades_end": self.store.closed_trade_count(),
+            "closed_trades_delta": self.store.closed_trade_count() - closed_start,
+            "flattened_at_end": flattened,
+            "open_positions": self._open_positions_summary(),
+            "learning_events": learning_events,
+            "halted": self.kill.halted,
+            "halt_reason": self.kill.halt_reason,
+            "sharpe_stub": {
+                "value": None if sharpe_val is None else round(float(sharpe_val), 4),
+                "reason": sharpe_reason,
+                "n_a": sharpe_val is None,
+                "paper_gate_threshold": 1.0,
+                "note": "stub display only; ≥1 is ops checklist not auto-gated here",
+            },
+            "execution_mode": self.settings.execution_mode,
+            "live_orders": False,
+        }
+
+    # Public alias used by CLI
     def trigger_kill(self, reason: str = "manual") -> dict[str, Any]:
         books = {
             sym: self.feed.snapshot(sym) for sym in list(self.matcher.positions.keys())
         }
-        result = self.kill.execute(self.matcher.flatten_all, books, reason)
+        # Realize PnL on flatten for paper equity integrity
+        for sym in list(self.matcher.positions.keys()):
+            self._realize_close(sym, books.get(sym), meta={"reason": "kill"})
+        result = self.kill.execute(lambda _b: [], {}, reason)
         self.persist_runtime()
         return result
 

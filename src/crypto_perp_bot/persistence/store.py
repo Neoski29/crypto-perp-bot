@@ -85,6 +85,7 @@ class Store:
         return v.lower() in ("1", "true", "yes")
 
     def record_closed_trade(self, trade: dict[str, Any]) -> None:
+        count = self.get_int("closed_trade_count", 0) + 1
         with self._connect() as conn:
             conn.execute(
                 """
@@ -105,18 +106,68 @@ class Store:
                     json.dumps(trade.get("meta", {})),
                 ),
             )
-            count = self.get_int("closed_trade_count", 0) + 1
-            self.set_meta("closed_trade_count", str(count))
+            conn.execute(
+                "INSERT INTO bot_meta(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                ("closed_trade_count", str(count)),
+            )
 
     def closed_trade_count(self) -> int:
         return self.get_int("closed_trade_count", 0)
 
     def list_recent_pnls(self, n: int = 100) -> list[float]:
+        """Most recent N pnls, newest first (legacy)."""
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT pnl FROM closed_trades ORDER BY id DESC LIMIT ?", (n,)
             ).fetchall()
         return [float(r["pnl"]) for r in rows]
+
+    def list_closed_pnls_chrono(self, n: Optional[int] = None) -> list[float]:
+        """Closed-trade PnLs oldest→newest (for Sharpe stub / equity curve)."""
+        with self._connect() as conn:
+            if n is None:
+                rows = conn.execute(
+                    "SELECT pnl FROM closed_trades ORDER BY id ASC"
+                ).fetchall()
+            else:
+                # last n in chrono order
+                rows = conn.execute(
+                    """
+                    SELECT pnl FROM (
+                        SELECT id, pnl FROM closed_trades ORDER BY id DESC LIMIT ?
+                    ) sub ORDER BY id ASC
+                    """,
+                    (n,),
+                ).fetchall()
+        return [float(r["pnl"]) for r in rows]
+
+    def list_closed_trades(self, n: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT symbol, side, entry, exit, size, pnl, fees, leverage, closed_at, meta_json
+                FROM closed_trades ORDER BY id DESC LIMIT ?
+                """,
+                (n,),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "symbol": r["symbol"],
+                    "side": r["side"],
+                    "entry": r["entry"],
+                    "exit": r["exit"],
+                    "size": r["size"],
+                    "pnl": r["pnl"],
+                    "fees": r["fees"],
+                    "leverage": r["leverage"],
+                    "closed_at": r["closed_at"],
+                    "meta": json.loads(r["meta_json"] or "{}"),
+                }
+            )
+        return out
 
     def log_learning(
         self,

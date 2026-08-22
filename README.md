@@ -13,7 +13,7 @@ Required before considering live (not implemented here):
 
 | Gate | Status in this package |
 |------|------------------------|
-| Sharpe ≥ 1 after fees | Tracked as paper-gate flag / ops checklist |
+| Sharpe ≥ 1 after fees | Stub metric on `status` (display only); ≥1 remains ops checklist |
 | DD limit enforced | Daily loss circuit breaker + 1% risk/trade |
 | 2× fee stress path | `edge_survives_fees(..., stress_mult=2)` |
 | Kill switch tested | Flatten all + halt; revoke-API-key stub |
@@ -34,12 +34,48 @@ cp .env.example .env   # EXECUTION_MODE=paper
 python -m crypto_perp_bot.cli.main status
 python -m crypto_perp_bot.cli.main scan
 python -m crypto_perp_bot.cli.main smoke
+# Multi-day / overnight-style paper smoke (deterministic seed):
+python -m crypto_perp_bot.cli.main paper-run --days 3
+python -m crypto_perp_bot.cli.main sim --bars 864
 # after pip install -e .:
 perp-bot status
 perp-bot scan
+perp-bot paper-run --days 3
 
 # Tests
 pytest -q
+```
+
+## Multi-day paper smoke
+
+`paper-run` / `sim` advances the paper feed across many **5m bars** (288 bars ≈ 1 day),
+running strategy → risk → paper matcher each bar. Results (equity, closed trades) are
+persisted in SQLite so a subsequent `status` reflects the run.
+
+```bash
+# 3 calendar days of 5m bars (~864 bars), seed 42
+python -m crypto_perp_bot.cli.main paper-run --days 3 --seed 42
+
+# Exact bar count
+python -m crypto_perp_bot.cli.main sim --bars 500 --seed 7
+```
+
+Summary JSON includes `equity_start` / `equity_end`, `closed_trades_delta`, and `sharpe_stub`.
+Live orders stay blocked. Default flattens open positions at end (`--no-flatten` to keep them in-process).
+
+## Reading `status` Sharpe stub
+
+`status` prints equity, closed-trade count, open-position summary, and a **Sharpe stub**
+computed from the closed-trade PnL series (after fees):
+
+- Annualized as `(mean/std) * sqrt(252)` over per-trade returns (`pnl / equity_before`).
+- If fewer than 5 closed trades (or zero vol), prints `n/a` with the reason.
+- **Does not** auto-pass a Sharpe≥1 paper gate — the ≥1 threshold is shown as an ops
+  checklist note only.
+
+```bash
+python -m crypto_perp_bot.cli.main status
+python -m crypto_perp_bot.cli.main status --json-out
 ```
 
 ## EXECUTION_MODE
@@ -92,7 +128,7 @@ execution/        PaperMatcher + MexcClientStub
 learning_loop/    30 closes OR 3 days; one variable; reject risk-weaken
 persistence/      SQLite
 kill_switch/      flatten + halt + revoke stub
-cli/              status / scan / smoke / kill
+cli/              status / scan / smoke / paper-run / sim / kill
 ```
 
 ## Learning loop

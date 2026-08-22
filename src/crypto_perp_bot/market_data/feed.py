@@ -51,9 +51,15 @@ class PaperFeed:
     """Deterministic-ish paper feed with configurable liquidity quality."""
 
     def __init__(self, seed: int = 42) -> None:
+        self.seed = seed
         self.rng = random.Random(seed)
         self._mids = dict(_DEFAULT_MIDS)
         self._oi: dict[str, float] = {}
+        self._hist_5m: dict[str, list[Candle]] = {}
+        self._clock = utcnow().replace(second=0, microsecond=0)
+        minute_floor = (self._clock.minute // 5) * 5
+        self._clock = self._clock.replace(minute=minute_floor)
+        self.bars_elapsed = 0
         for sym in TOP20_USDTM:
             if sym not in self._mids:
                 self._mids[sym] = 10.0 + self.rng.random() * 90.0
@@ -61,6 +67,92 @@ class PaperFeed:
 
     def mid(self, symbol: str) -> float:
         return self._mids.get(symbol, 100.0)
+
+    def ensure_history(self, symbol: str, n: int = 60) -> None:
+        """Backfill deterministic 5m candles so strategy has enough lookback."""
+        hist = self._hist_5m.setdefault(symbol, [])
+        if len(hist) >= n:
+            return
+        need = n - len(hist)
+        # Build older bars ending just before current clock / last bar
+        if hist:
+            end_ts = hist[0].ts
+            price = hist[0].open
+        else:
+            end_ts = self._clock
+            price = self.mid(symbol)
+        start_price = price
+        # Walk forward from a slightly earlier price into `need` bars
+        ts0 = end_ts - timedelta(minutes=5 * need)
+        price = start_price * 0.99
+        built: list[Candle] = []
+        for i in range(need):
+            ret = self.rng.gauss(0, 0.0015)
+            o = price
+            c = price * (1 + ret)
+            h = max(o, c) * (1 + abs(self.rng.gauss(0, 0.0005)))
+            l = min(o, c) * (1 - abs(self.rng.gauss(0, 0.0005)))
+            vol = abs(self.rng.gauss(100, 20))
+            built.append(
+                Candle(
+                    symbol=symbol,
+                    ts=ts0 + timedelta(minutes=5 * i),
+                    open=o,
+                    high=h,
+                    low=l,
+                    close=c,
+                    volume=vol,
+                )
+            )
+            price = c
+        self._hist_5m[symbol] = built + hist
+        if not hist:
+            self._mids[symbol] = price
+
+    def ensure_history_all(self, n: int = 60, symbols: Optional[Iterable[str]] = None) -> None:
+        for sym in symbols or TOP20_USDTM:
+            self.ensure_history(sym, n=n)
+
+    def advance(self, n_bars: int = 1) -> None:
+        """Advance the paper clock by n 5m bars; append candles for all symbols."""
+        if n_bars < 0:
+            raise ValueError("n_bars must be >= 0")
+        # Ensure at least a short history so append continues a series
+        for sym in TOP20_USDTM:
+            if sym not in self._hist_5m or not self._hist_5m[sym]:
+                self.ensure_history(sym, n=60)
+        for _ in range(n_bars):
+            self._clock = self._clock + timedelta(minutes=5)
+            self.bars_elapsed += 1
+            for sym in TOP20_USDTM:
+                self._append_5m(sym)
+
+    def _append_5m(self, symbol: str) -> Candle:
+        price = self.mid(symbol)
+        ret = self.rng.gauss(0, 0.0015)
+        o = price
+        c = price * (1 + ret)
+        h = max(o, c) * (1 + abs(self.rng.gauss(0, 0.0005)))
+        l = min(o, c) * (1 - abs(self.rng.gauss(0, 0.0005)))
+        vol = abs(self.rng.gauss(100, 20))
+        # Mild OI drift
+        self._oi[symbol] = max(1.0, self._oi[symbol] * (1.0 + self.rng.gauss(0, 0.001)))
+        candle = Candle(
+            symbol=symbol,
+            ts=self._clock,
+            open=o,
+            high=h,
+            low=l,
+            close=c,
+            volume=vol,
+        )
+        hist = self._hist_5m.setdefault(symbol, [])
+        hist.append(candle)
+        if len(hist) > 2000:
+            del hist[:-1500]
+        self._mids[symbol] = c
+        return candle
+
 
     def snapshot(
         self,
@@ -142,7 +234,11 @@ class PaperFeed:
         return out
 
     def candles_5m(self, symbol: str, n: int = 60) -> list[Candle]:
-        return self.candles(symbol, n=max(n, 50), timeframe_min=5)
+        n = max(n, 50)
+        if symbol in self._hist_5m and len(self._hist_5m[symbol]) >= n:
+            return list(self._hist_5m[symbol][-n:])
+        # Legacy path: synthesize (also used before first advance/ensure)
+        return self.candles(symbol, n=n, timeframe_min=5)
 
     def candles_15m(self, symbol: str, n: int = 48) -> list[Candle]:
         return self.candles(symbol, n=max(n, 40), timeframe_min=15)
@@ -171,9 +267,16 @@ class PaperFeed:
         funding_rate: Optional[float] = None,
         spread_bps: Optional[float] = None,
     ) -> dict[str, Any]:
-        c5 = self.candles_5m(symbol, n=60)
-        c15 = self.candles_15m(symbol, n=48)
-        c1d = self.candles_1d(symbol, n=30)
+        if symbol in self._hist_5m and len(self._hist_5m[symbol]) >= 50:
+            self.ensure_history(symbol, n=60)
+            c5 = list(self._hist_5m[symbol][-60:])
+            # Aggregate synthetic higher TFs from 5m history (deterministic, no extra mid walk)
+            c15 = self._aggregate_from_5m(symbol, group=3, n=48)
+            c1d = self._aggregate_from_5m(symbol, group=288, n=30)
+        else:
+            c5 = self.candles_5m(symbol, n=60)
+            c15 = self.candles_15m(symbol, n=48)
+            c1d = self.candles_1d(symbol, n=30)
         fr = 0.0001 if funding_rate is None else funding_rate
         book = self.snapshot(symbol, funding_rate=fr, spread_bps=spread_bps)
         last = c5[-1].close
@@ -206,6 +309,35 @@ class PaperFeed:
             "oi_change_pct": oi_chg,
             "price_change_1h": px_chg,
         }
+
+    def _aggregate_from_5m(self, symbol: str, group: int, n: int) -> list[Candle]:
+        """Build higher-timeframe candles by grouping 5m history."""
+        hist = self._hist_5m.get(symbol, [])
+        if not hist:
+            return []
+        # Take enough 5m bars
+        need = max(group * n, group)
+        chunk = hist[-need:]
+        out: list[Candle] = []
+        i = 0
+        while i + group <= len(chunk) and len(out) < n:
+            part = chunk[i : i + group]
+            out.append(
+                Candle(
+                    symbol=symbol,
+                    ts=part[-1].ts,
+                    open=part[0].open,
+                    high=max(c.high for c in part),
+                    low=min(c.low for c in part),
+                    close=part[-1].close,
+                    volume=sum(c.volume for c in part),
+                )
+            )
+            i += group
+        # If short, pad by repeating last aggregate pattern via legacy candles
+        if len(out) < max(2, n // 4):
+            return self.candles(symbol, n=n, timeframe_min=5 * group)
+        return out[-n:] if len(out) >= n else out
 
     def atr(self, candles: Iterable[Candle], period: int = 14) -> float:
         cs = list(candles)

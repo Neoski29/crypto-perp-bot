@@ -1,8 +1,7 @@
-"""Paper CLI: status / scan / smoke / kill."""
+"""Paper CLI: status / scan / smoke / paper-run / sim / kill."""
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 
@@ -16,10 +15,10 @@ os.environ.setdefault("EXECUTION_MODE", "paper")
 console = Console()
 
 
-def _bot():
+def _bot(**kwargs):
     from crypto_perp_bot.bot import PerpBot
 
-    return PerpBot()
+    return PerpBot(**kwargs)
 
 
 @click.group()
@@ -31,7 +30,7 @@ def cli() -> None:
 @cli.command("status")
 @click.option("--json-out", "as_json", is_flag=True, help="Print raw JSON")
 def status_cmd(as_json: bool) -> None:
-    """Print bot state."""
+    """Print bot state (equity, closed trades, open positions, Sharpe stub)."""
     bot = _bot()
     st = bot.status()
     if as_json:
@@ -42,11 +41,38 @@ def status_cmd(as_json: bool) -> None:
     console.print(f"  Equity         : {st['equity']:,.2f} USDT")
     console.print(f"  Day start eq   : {st['day_start_equity']:,.2f}")
     console.print(f"  Halted         : {st['halted']} ({st['halt_reason'] or '-'})")
-    console.print(f"  Leverage unlock: {st['unlocked_leverage']}× (hard cap {st['hard_cap_leverage']}× when liq≤stop)")
+    console.print(
+        f"  Leverage unlock: {st['unlocked_leverage']}× "
+        f"(hard cap {st['hard_cap_leverage']}× when liq≤stop)"
+    )
     console.print(f"  Max risk/trade : {st['max_risk_pct']:.2%}")
-    console.print(f"  Fees           : maker {st['fees']['maker']:.4%} / taker {st['fees']['taker']:.4%}")
+    console.print(
+        f"  Fees           : maker {st['fees']['maker']:.4%} / taker {st['fees']['taker']:.4%}"
+    )
     console.print(f"  Closed trades  : {st['closed_trades']}")
-    console.print(f"  Open positions : {st['open_positions'] or 'none'}")
+    opens = st.get("open_positions") or []
+    if not opens:
+        console.print("  Open positions : none")
+    else:
+        console.print(f"  Open positions : {st.get('open_position_count', len(opens))}")
+        for p in opens:
+            console.print(
+                f"    - {p['symbol']} {p['side']} entry={p['entry']} "
+                f"stop={p['stop']} upnl={p['upnl']}"
+            )
+    sh = st.get("sharpe_stub") or {}
+    if sh.get("n_a") or sh.get("value") is None:
+        console.print(f"  Sharpe stub    : n/a ({sh.get('reason', 'unavailable')})")
+    else:
+        console.print(
+            f"  Sharpe stub    : {sh['value']:.4f} "
+            f"(from {sh.get('n_trades', '?')} closed PnLs after fees)"
+        )
+    console.print(
+        f"  Paper-gate Sharpe≥{sh.get('paper_gate_threshold', 1.0)} : "
+        f"ops checklist only — stub does not auto-pass/fail"
+    )
+    console.print(f"  Sim bars done  : {st.get('sim_bars_done', 0)}")
     console.print(f"  Universe       : {', '.join(st['universe'])}")
     console.print(f"  Strategy       : {st['strategy']}")
     console.print(f"  Live orders    : {st['paper_gate']['live_orders']} (blocked)")
@@ -86,6 +112,54 @@ def smoke_cmd() -> None:
     bot = _bot()
     out = bot.smoke_scan_intents()
     console.print_json(data=out)
+
+
+def _run_sim(days: float | None, bars: int | None, seed: int, flatten: bool) -> None:
+    bot = _bot(seed=seed)
+    summary = bot.run_paper(days=days, bars=bars, seed=seed, flatten_at_end=flatten)
+    console.print("[bold]Paper run summary[/bold]")
+    console.print_json(data=summary)
+    console.print(
+        f"\nEquity {summary['equity_start']:,.2f} → {summary['equity_end']:,.2f}  "
+        f"(Δ {summary['pnl_total']:+,.2f})  |  closed Δ "
+        f"{summary['closed_trades_delta']}  |  bars {summary['bars_run']}"
+    )
+    sh = summary.get("sharpe_stub") or {}
+    if sh.get("n_a") or sh.get("value") is None:
+        console.print(f"Sharpe stub: n/a ({sh.get('reason')})")
+    else:
+        console.print(
+            f"Sharpe stub: {sh['value']:.4f} "
+            f"(paper-gate threshold {sh.get('paper_gate_threshold', 1.0)} — not auto-gated)"
+        )
+
+
+@cli.command("paper-run")
+@click.option("--days", default=None, type=float, help="Simulated calendar days (5m bars)")
+@click.option("--bars", default=None, type=int, help="Exact number of 5m bars (overrides --days)")
+@click.option("--seed", default=42, show_default=True, type=int, help="Deterministic feed seed")
+@click.option("--no-flatten", is_flag=True, help="Leave open positions at end (default: flatten)")
+def paper_run_cmd(
+    days: float | None, bars: int | None, seed: int, no_flatten: bool
+) -> None:
+    """Multi-day / overnight-style paper smoke (strategy+risk+matcher each bar)."""
+    if bars is None and days is None:
+        days = 3.0
+    _run_sim(days=days, bars=bars, seed=seed, flatten=not no_flatten)
+
+
+@cli.command("sim")
+@click.option("--bars", "bars", default=None, type=int, help="Number of 5m bars")
+@click.option("--days", default=None, type=float, help="Days → bars (288 five-minute bars/day)")
+@click.option("--seed", default=42, show_default=True, type=int)
+@click.option("--no-flatten", is_flag=True)
+def sim_cmd(
+    bars: int | None, days: float | None, seed: int, no_flatten: bool
+) -> None:
+    """Alias for paper-run: advance N bars of paper feed."""
+    if bars is None and days is None:
+        bars = 288  # 1 day default for sim
+    _run_sim(days=days, bars=bars, seed=seed, flatten=not no_flatten)
 
 
 @cli.command("kill")
