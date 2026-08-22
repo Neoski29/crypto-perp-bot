@@ -43,3 +43,7 @@ data/reports/*
 !data/reports/donchian_90_fund_filter_90d.md
 !data/reports/ema_macd_rsi_4h_confluence_90d.json
 !data/reports/ema_macd_rsi_4h_confluence_90d.md
+!data/reports/orb_utc_1h_90d.json
+!data/reports/orb_utc_1h_90d.md
+!data/reports/vwap_trend_hold_90d.json
+!data/reports/vwap_trend_hold_90d.md
