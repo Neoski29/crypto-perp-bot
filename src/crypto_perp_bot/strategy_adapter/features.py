@@ -160,3 +160,29 @@ def percentile(values: Sequence[float], pct: float) -> float:
     hi = min(lo + 1, len(xs) - 1)
     w = k - lo
     return xs[lo] * (1.0 - w) + xs[hi] * w
+
+
+def ema(values: Sequence[float], period: int) -> float:
+    """Standard EMA on last value. Seed = SMA of first `period` samples."""
+    if period <= 0 or len(values) < period:
+        return 0.0
+    k = 2.0 / (period + 1.0)
+    e = sum(float(x) for x in values[:period]) / period
+    for x in values[period:]:
+        e = float(x) * k + e * (1.0 - k)
+    return float(e)
+
+
+def ema_series(values: Sequence[float], period: int) -> list[float]:
+    """Full EMA series aligned to `values`; early bars before seed are 0.0."""
+    n = len(values)
+    out = [0.0] * n
+    if period <= 0 or n < period:
+        return out
+    k = 2.0 / (period + 1.0)
+    e = sum(float(x) for x in values[:period]) / period
+    out[period - 1] = float(e)
+    for i in range(period, n):
+        e = float(values[i]) * k + e * (1.0 - k)
+        out[i] = float(e)
+    return out

@@ -1,0 +1,192 @@
+{
+  "generated_at": "2026-08-22T07:58:57.498981+00:00",
+  "equity_start": 1000.0,
+  "equity_end": 475.1073,
+  "pnl_total": -524.8927,
+  "trade_count": 156,
+  "win_rate": 0.3013,
+  "expectancy": -3.3714,
+  "expectancy_2x_fee_stress": -8.2129,
+  "sharpe": -2.844,
+  "sharpe_reason": "ok",
+  "max_dd_dollars": 813.9165,
+  "max_dd_pct": 0.636278,
+  "max_dd_reason": "ok",
+  "profit_factor": 0.7055,
+  "profit_factor_reason": "ok",
+  "fee_drag_pct": 0.1987,
+  "fees_total": 755.2781,
+  "per_symbol": {
+    "ETHUSDT": {
+      "trade_count": 112,
+      "expectancy": -3.3395,
+      "win_rate": 0.3036,
+      "sharpe_stub": -2.4276,
+      "pnl_total": -374.0211,
+      "fees_total": 535.5213
+    },
+    "BTCUSDT": {
+      "trade_count": 44,
+      "expectancy": -3.4527,
+      "win_rate": 0.2955,
+      "sharpe_stub": -2.6614,
+      "pnl_total": -151.9197,
+      "fees_total": 219.7568
+    }
+  },
+  "combined": {
+    "trade_count": 156,
+    "pnl_total": -524.8927,
+    "expectancy": -3.3714,
+    "win_rate": 0.3013,
+    "sharpe": -2.844,
+    "max_dd_pct": 0.636278,
+    "profit_factor": 0.7055
+  },
+  "data_quality": {
+    "timeline_bars": 25903,
+    "symbols": [
+      "BTCUSDT",
+      "ETHUSDT"
+    ],
+    "source": "okx_usdtm_swap_prefetch:okx",
+    "per_symbol": {
+      "BTCUSDT": {
+        "source": "okx_usdtm_swap_prefetch:okx",
+        "bars_5m": 25903,
+        "span_days": 89.9375,
+        "oi_known": false,
+        "oi_coverage": 0.0,
+        "funding_coverage": 1.0,
+        "gap_bars_5m": 0,
+        "funding_stamps": 270
+      },
+      "ETHUSDT": {
+        "source": "okx_usdtm_swap_prefetch:okx",
+        "bars_5m": 25903,
+        "span_days": 89.9375,
+        "oi_known": false,
+        "oi_coverage": 0.0,
+        "funding_coverage": 1.0,
+        "gap_bars_5m": 0,
+        "funding_stamps": 270
+      }
+    },
+    "oi_coverage": {
+      "BTCUSDT": 0.0,
+      "ETHUSDT": 0.0
+    },
+    "funding_coverage": {
+      "BTCUSDT": 1.0,
+      "ETHUSDT": 1.0
+    },
+    "gaps": {
+      "BTCUSDT": 0,
+      "ETHUSDT": 0
+    },
+    "oi_known": false,
+    "notes": [
+      "historical OI often unavailable on public REST \u2014 oi_known=false",
+      "data_source=okx_usdtm_swap_prefetch:okx"
+    ]
+  },
+  "meta": {
+    "days_requested": 90.0,
+    "span_days": 89.9375,
+    "symbols": [
+      "BTCUSDT",
+      "ETHUSDT"
+    ],
+    "data_sources": {
+      "BTCUSDT": "okx_usdtm_swap_prefetch:okx",
+      "ETHUSDT": "okx_usdtm_swap_prefetch:okx"
+    },
+    "fixed_leverage": 3.0,
+    "max_positions": 1,
+    "staged_unlocks": false,
+    "hybrid_add": false,
+    "strategy": "htf_trend_pullback",
+    "pair_mode": false,
+    "pair_rounds": 0,
+    "data_prefer": "okx",
+    "funding_paid_net": -1.0481,
+    "bars_run": 25504,
+    "decision_bars_available": 25504,
+    "flattened_at_end": 0,
+    "halted": true,
+    "halt_reason": "daily loss 6.99% >= kill 3.00%",
+    "fees": {
+      "maker": 0.0006,
+      "taker": 0.0008
+    },
+    "max_risk_pct": 0.02,
+    "live_orders": false,
+    "note": "Real-data paper harness \u2014 pass/fail does not unlock live. If span_days < days_requested, public API history was shorter."
+  },
+  "reasons": {
+    "expectancy": "ok",
+    "win_rate": "ok",
+    "expectancy_2x": "ok"
+  },
+  "gate": {
+    "passed": false,
+    "unlocks_live": false,
+    "checks": {
+      "closes_ge_100": true,
+      "sharpe_ge_1": false,
+      "max_dd_le_15pct": false,
+      "profit_factor_ge_1_3": false,
+      "expectancy_2x_fee_stress_gt_0": false
+    },
+    "thresholds": {
+      "min_closes": 100,
+      "min_sharpe": 1.0,
+      "max_dd_pct": 0.15,
+      "min_profit_factor": 1.3,
+      "expectancy_2x_fee_stress": ">0"
+    },
+    "note": "Pass/fail does NOT unlock live trading."
+  },
+  "report_paths": {
+    "json": "/workspace/crypto-perp-bot/data/reports/htf_trend_pullback_90d.json",
+    "markdown": "/workspace/crypto-perp-bot/data/reports/htf_trend_pullback_90d.md",
+    "latest_json": "/workspace/crypto-perp-bot/data/reports/real_paper_latest.json",
+    "latest_markdown": "/workspace/crypto-perp-bot/data/reports/real_paper_latest.md"
+  },
+  "equity_curve_summary": {
+    "points": 25505,
+    "start": 1000.0,
+    "end": 475.1073,
+    "min": 465.2681,
+    "max": 1279.1846
+  },
+  "pass_fail": {
+    "passed": false,
+    "unlocks_live": false,
+    "checks": {
+      "closes_ge_100": true,
+      "sharpe_ge_1": false,
+      "max_dd_le_15pct": false,
+      "profit_factor_ge_1_3": false,
+      "expectancy_2x_fee_stress_gt_0": false
+    },
+    "thresholds": {
+      "min_closes": 100,
+      "min_sharpe": 1.0,
+      "max_dd_pct": 0.15,
+      "min_profit_factor": 1.3,
+      "expectancy_2x_fee_stress": ">0"
+    },
+    "note": "Pass/fail does NOT unlock live trading."
+  },
+  "data_source": {
+    "BTCUSDT": "okx_usdtm_swap_prefetch:okx",
+    "ETHUSDT": "okx_usdtm_swap_prefetch:okx"
+  },
+  "days_requested": 90.0,
+  "days_available": 89.9375,
+  "days_shorter_than_requested": true,
+  "bars_run": 25504,
+  "live_orders": false,
+  "feed_note": "Real-data paper harness \u2014 pass/fail does not unlock live. If span_days < days_requested, public API history was shorter."
+}

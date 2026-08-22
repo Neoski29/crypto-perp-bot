@@ -1,6 +1,7 @@
 from .base import StrategyAdapter
 from .btc_eth_log_spread_mr import BtcEthLogSpreadMR
 from .vwap_bounce_vol import VwapBounceVol
+from .htf_trend_pullback import HtfTrendPullback
 from .donchian_4h_breakout import Donchian4hBreakout
 from .donchian_4h_breakout_ext import Donchian4hBreakoutExt
 from .trend_funding_gate_4h import TrendFundingGate4h
@@ -18,6 +19,7 @@ STRATEGIES = {
     FundingExtremeFade.name: FundingExtremeFade,
     BtcEthLogSpreadMR.name: BtcEthLogSpreadMR,
     VwapBounceVol.name: VwapBounceVol,
+    HtfTrendPullback.name: HtfTrendPullback,
     Donchian4hBreakout.name: Donchian4hBreakout,
     Donchian4hBreakoutExt.name: Donchian4hBreakoutExt,
     TrendFundingGate4h.name: TrendFundingGate4h,
@@ -71,6 +73,16 @@ def build_strategy(name: str, **kwargs):
             "risk_pct",
         }
         kwargs = {k: v for k, v in kwargs.items() if k in allowed}
+    elif cls is HtfTrendPullback:
+        allowed = {
+            "leverage",
+            "taker_fee",
+            "maker_fee",
+            "allow_hybrid_add",
+            "size_usd",
+            "risk_pct",
+        }
+        kwargs = {k: v for k, v in kwargs.items() if k in allowed}
     return cls(**kwargs)
 
 
@@ -81,6 +93,7 @@ __all__ = [
     "FundingExtremeFade",
     "BtcEthLogSpreadMR",
     "VwapBounceVol",
+    "HtfTrendPullback",
     "Donchian4hBreakout",
     "Donchian4hBreakoutExt",
     "TrendFundingGate4h",
