@@ -47,12 +47,13 @@ def test_html_keeps_paper_controls_and_chart():
     assert "entry and exit" in html
     assert 'id="chartExit"' in html
     assert "Closes this paper trade only" in html
-    assert 'id="chartExitRow" style="display:none' in html
+    assert "Already closed" in html
+    assert 'id="chartExitHint"' in html
     assert "/api/chart" in html
     assert "/api/exit" in html
     assert "place_order" not in html
     assert "LIVE LOCKED" in html
-    assert DASHBOARD_VERSION == "paper-dashboard v0.1.3"
+    assert DASHBOARD_VERSION == "paper-dashboard v4"
     assert DASHBOARD_VERSION in html
     assert "{{DASHBOARD_VERSION}}" not in html
 

@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from crypto_perp_bot.dashboard.chart import build_chart_payload, parse_chart_query
 
 # Bump this string on each dashboard ship so screenshots prove the build.
-DASHBOARD_VERSION = "paper-dashboard v0.1.3"
+DASHBOARD_VERSION = "paper-dashboard v4"
 
 
 def _bot():
@@ -318,9 +318,9 @@ _INDEX_HTML = r"""<!DOCTYPE html>
       <div class="chartMeta" id="chartMeta">—</div>
       <div id="chartBox"></div>
       <div class="hint" id="chartSource">Paper only · live trading stays off</div>
-      <div class="row" id="chartExitRow" style="display:none;margin:8px 0 0">
-        <button id="chartExit" type="button">Exit this trade</button>
-        <span class="hint">Closes this paper trade only</span>
+      <div class="row" id="chartExitRow" style="margin:8px 0 0">
+        <button id="chartExit" type="button" disabled>Exit this trade</button>
+        <span class="hint" id="chartExitHint">Already closed</span>
       </div>
     </div>
   </div>
@@ -445,10 +445,12 @@ let nowLine=null;
 function closeChart(){
   chartWant=null;
   document.getElementById('chartModal').classList.remove('show');
-  document.getElementById('chartExitRow').style.display='none';
 }
-function showChartExit(on){
-  document.getElementById('chartExitRow').style.display = on ? 'flex' : 'none';
+function showChartExit(canExit){
+  const btn=document.getElementById('chartExit');
+  const hint=document.getElementById('chartExitHint');
+  btn.disabled=!canExit;
+  hint.textContent = canExit ? 'Closes this paper trade only' : 'Already closed';
 }
 function openChart(spec){
   chartWant=spec;
