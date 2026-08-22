@@ -60,8 +60,11 @@ python -m crypto_perp_bot.cli.main paper-run --days 3 --seed 42
 python -m crypto_perp_bot.cli.main sim --bars 500 --seed 7
 ```
 
-Summary JSON includes `equity_start` / `equity_end`, `closed_trades_delta`, and `sharpe_stub`.
-Live orders stay blocked. Default flattens open positions at end (`--no-flatten` to keep them in-process).
+Summary JSON includes `equity_start` / `equity_end`, `pnl_total`, closed trade count,
+`win_rate`, `expectancy_after_fees` (mean PnL/trade), `max_drawdown` ($ and %), and `sharpe_stub`.
+Max DD is measured from the per-bar equity curve during the run. Live orders stay blocked.
+Default flattens open positions at end (`--no-flatten` to keep them in-process).
+**Note:** the paper feed is a random walk — not a real edge backtest.
 
 ## Reading `status` Sharpe stub
 

@@ -10,6 +10,7 @@ from crypto_perp_bot.execution.paper import PaperMatcher
 from crypto_perp_bot.kill_switch.switch import KillSwitch
 from crypto_perp_bot.learning_loop.loop import LearningLoop
 from crypto_perp_bot.market_data.feed import PaperFeed, select_universe, passes_universe_gates
+from crypto_perp_bot.metrics.report import expectancy, max_drawdown, win_rate
 from crypto_perp_bot.metrics.sharpe import sharpe_stub
 from crypto_perp_bot.models import IntentAction, Side
 from crypto_perp_bot.persistence.store import Store
@@ -136,6 +137,17 @@ class PerpBot:
         )
         opens = self._open_positions_summary()
         sharpe = self._sharpe_status()
+        pnls = self.store.list_closed_pnls_chrono()
+        exp_val, exp_reason = expectancy(pnls)
+        wr_val, wr_reason = win_rate(pnls)
+        # Reconstruct equity curve from closed PnLs for lifetime DD display
+        eq_curve = [float(self.settings.paper_equity)]
+        for p in pnls:
+            eq_curve.append(eq_curve[-1] + float(p))
+        # Prefer live equity as tip if it differs (open fees / unrealized path)
+        if abs(eq_curve[-1] - self.equity) > 1e-6:
+            eq_curve.append(float(self.equity))
+        dd_abs, dd_pct, dd_reason = max_drawdown(eq_curve)
         return {
             "execution_mode": self.settings.execution_mode,
             "equity": self.equity,
@@ -153,6 +165,25 @@ class PerpBot:
             "open_positions": opens,
             "open_position_count": len(opens),
             "sharpe_stub": sharpe,
+            "expectancy_after_fees": {
+                "value": None if exp_val is None else round(float(exp_val), 4),
+                "n_a": exp_val is None,
+                "reason": exp_reason,
+                "n_trades": len(pnls),
+            },
+            "win_rate": {
+                "value": None if wr_val is None else round(float(wr_val), 4),
+                "n_a": wr_val is None,
+                "reason": wr_reason,
+                "n_trades": len(pnls),
+            },
+            "max_drawdown": {
+                "dollars": None if dd_abs is None else round(float(dd_abs), 4),
+                "pct": None if dd_pct is None else round(float(dd_pct), 6),
+                "n_a": dd_abs is None,
+                "reason": dd_reason,
+                "note": "from closed-trade equity reconstruction (+ live tip)",
+            },
             "sim_bars_done": self._sim_bars_done,
             "universe": universe,
             "strategy": self.strategy.name,
@@ -464,11 +495,13 @@ class PerpBot:
 
         bars_run = 0
         learning_events = 0
+        equity_curve: list[float] = [float(eq_start)]
         for i in range(bars):
             if self.kill.halted:
                 break
             rec = self.process_bar(bar_index=i)
             bars_run += 1
+            equity_curve.append(float(self.equity))
             if rec.get("learning"):
                 learning_events += 1
 
@@ -484,11 +517,21 @@ class PerpBot:
                 if t:
                     flattened += 1
             self.persist_runtime()
+            equity_curve.append(float(self.equity))
 
-        pnls = self.store.list_closed_pnls_chrono()
+        all_pnls = self.store.list_closed_pnls_chrono()
+        run_pnls = all_pnls[closed_start:]
         sharpe_val, sharpe_reason = sharpe_stub(
-            pnls, initial_equity=self.settings.paper_equity
+            all_pnls, initial_equity=self.settings.paper_equity
         )
+        # Run-scoped Sharpe from this run's closed trades only (after fees)
+        run_sharpe_val, run_sharpe_reason = sharpe_stub(
+            run_pnls, initial_equity=eq_start
+        )
+        dd_abs, dd_pct, dd_reason = max_drawdown(equity_curve)
+        exp_val, exp_reason = expectancy(run_pnls)
+        wr_val, wr_reason = win_rate(run_pnls)
+        closed_delta = self.store.closed_trade_count() - closed_start
         return {
             "bars_requested": bars,
             "bars_run": bars_run,
@@ -497,9 +540,37 @@ class PerpBot:
             "equity_start": round(eq_start, 4),
             "equity_end": round(self.equity, 4),
             "pnl_total": round(self.equity - eq_start, 4),
+            "closed_trades": closed_delta,
             "closed_trades_start": closed_start,
             "closed_trades_end": self.store.closed_trade_count(),
-            "closed_trades_delta": self.store.closed_trade_count() - closed_start,
+            "closed_trades_delta": closed_delta,
+            "win_rate": None if wr_val is None else round(float(wr_val), 4),
+            "win_rate_detail": {
+                "value": None if wr_val is None else round(float(wr_val), 4),
+                "n_a": wr_val is None,
+                "reason": wr_reason,
+                "n_trades": len(run_pnls),
+            },
+            "expectancy_after_fees": None
+            if exp_val is None
+            else round(float(exp_val), 4),
+            "expectancy_detail": {
+                "value": None if exp_val is None else round(float(exp_val), 4),
+                "n_a": exp_val is None,
+                "reason": exp_reason,
+                "n_trades": len(run_pnls),
+                "note": "mean PnL per closed trade during this run (after fees)",
+            },
+            "max_drawdown_dollars": None if dd_abs is None else round(float(dd_abs), 4),
+            "max_drawdown_pct": None if dd_pct is None else round(float(dd_pct), 6),
+            "max_drawdown": {
+                "dollars": None if dd_abs is None else round(float(dd_abs), 4),
+                "pct": None if dd_pct is None else round(float(dd_pct), 6),
+                "n_a": dd_abs is None,
+                "reason": dd_reason,
+                "equity_points": len(equity_curve),
+                "note": "peak-to-trough from per-bar equity curve during this run",
+            },
             "flattened_at_end": flattened,
             "open_positions": self._open_positions_summary(),
             "learning_events": learning_events,
@@ -511,9 +582,22 @@ class PerpBot:
                 "n_a": sharpe_val is None,
                 "paper_gate_threshold": 1.0,
                 "note": "stub display only; ≥1 is ops checklist not auto-gated here",
+                "scope": "all_closed_trades",
+            },
+            "sharpe_stub_run": {
+                "value": None if run_sharpe_val is None else round(float(run_sharpe_val), 4),
+                "reason": run_sharpe_reason,
+                "n_a": run_sharpe_val is None,
+                "paper_gate_threshold": 1.0,
+                "note": "after-fees stub from this run's closed trades only",
+                "scope": "this_run",
             },
             "execution_mode": self.settings.execution_mode,
             "live_orders": False,
+            "feed_note": (
+                "random-walk paper feed — not a real edge backtest; "
+                "numbers are for readability / plumbing only"
+            ),
         }
 
     # Public alias used by CLI

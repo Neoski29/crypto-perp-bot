@@ -9,6 +9,7 @@ import pytest
 
 from crypto_perp_bot.bot import BARS_PER_DAY, PerpBot
 from crypto_perp_bot.config.settings import Settings
+from crypto_perp_bot.metrics.report import expectancy, max_drawdown, win_rate
 from crypto_perp_bot.metrics.sharpe import sharpe_stub
 from crypto_perp_bot.persistence.store import Store
 
@@ -74,6 +75,16 @@ def test_paper_run_advances_bars_and_persists_equity():
         assert "sharpe_stub" in st
         assert "value" in st["sharpe_stub"]
         assert "paper_gate_threshold" in st["sharpe_stub"]
+        assert "expectancy_after_fees" in summary
+        assert "max_drawdown" in summary
+        assert "max_drawdown_dollars" in summary
+        assert "max_drawdown_pct" in summary
+        assert "win_rate" in summary
+        assert "closed_trades" in summary
+        assert summary["closed_trades"] == summary["closed_trades_delta"]
+        assert "expectancy_after_fees" in st
+        assert "max_drawdown" in st
+        assert "win_rate" in st
 
 
 def test_paper_run_days_maps_to_bars():
@@ -121,3 +132,24 @@ def test_sim_generates_closes_over_many_bars():
         # With seed 42 we previously observed closes; keep soft but meaningful
         assert summary["closed_trades_delta"] >= 1
         assert summary["equity_end"] != summary["equity_start"] or summary["closed_trades_delta"] >= 1
+
+
+def test_paper_run_summary_has_dd_and_expectancy_fields():
+    with tempfile.TemporaryDirectory() as td:
+        bot = PerpBot(settings=_settings(td), seed=42)
+        summary = bot.run_paper(bars=200, seed=42, flatten_at_end=True)
+        assert summary["equity_start"] > 0
+        assert "equity_end" in summary
+        assert "pnl_total" in summary
+        assert summary["closed_trades"] == summary["closed_trades_delta"]
+        # DD from equity curve always computable with ≥2 points
+        assert summary["max_drawdown"]["n_a"] is False
+        assert summary["max_drawdown_dollars"] is not None
+        assert summary["max_drawdown_pct"] is not None
+        assert summary["max_drawdown_dollars"] >= 0
+        assert 0.0 <= summary["max_drawdown_pct"] <= 1.0
+        if summary["closed_trades_delta"] > 0:
+            assert summary["expectancy_after_fees"] is not None
+            assert summary["win_rate"] is not None
+            assert 0.0 <= summary["win_rate"] <= 1.0
+        assert "feed_note" in summary

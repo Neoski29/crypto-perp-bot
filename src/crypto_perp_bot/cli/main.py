@@ -72,6 +72,27 @@ def status_cmd(as_json: bool) -> None:
         f"  Paper-gate Sharpe≥{sh.get('paper_gate_threshold', 1.0)} : "
         f"ops checklist only — stub does not auto-pass/fail"
     )
+    exp = st.get("expectancy_after_fees") or {}
+    if exp.get("n_a") or exp.get("value") is None:
+        console.print(f"  Expectancy     : n/a ({exp.get('reason', 'unavailable')})")
+    else:
+        console.print(
+            f"  Expectancy     : {exp['value']:+,.4f} USDT/trade "
+            f"(after fees, n={exp.get('n_trades', '?')})"
+        )
+    wr = st.get("win_rate") or {}
+    if wr.get("n_a") or wr.get("value") is None:
+        console.print(f"  Win rate       : n/a ({wr.get('reason', 'unavailable')})")
+    else:
+        console.print(f"  Win rate       : {wr['value']:.2%}")
+    dd = st.get("max_drawdown") or {}
+    if dd.get("n_a") or dd.get("dollars") is None:
+        console.print(f"  Max drawdown   : n/a ({dd.get('reason', 'unavailable')})")
+    else:
+        console.print(
+            f"  Max drawdown   : ${dd['dollars']:,.2f} "
+            f"({dd['pct']:.2%} of peak)"
+        )
     console.print(f"  Sim bars done  : {st.get('sim_bars_done', 0)}")
     console.print(f"  Universe       : {', '.join(st['universe'])}")
     console.print(f"  Strategy       : {st['strategy']}")
@@ -121,17 +142,38 @@ def _run_sim(days: float | None, bars: int | None, seed: int, flatten: bool) -> 
     console.print_json(data=summary)
     console.print(
         f"\nEquity {summary['equity_start']:,.2f} → {summary['equity_end']:,.2f}  "
-        f"(Δ {summary['pnl_total']:+,.2f})  |  closed Δ "
-        f"{summary['closed_trades_delta']}  |  bars {summary['bars_run']}"
+        f"(Δ {summary['pnl_total']:+,.2f})  |  closed "
+        f"{summary.get('closed_trades', summary['closed_trades_delta'])}  |  "
+        f"bars {summary['bars_run']}"
+    )
+    wr = summary.get("win_rate")
+    exp = summary.get("expectancy_after_fees")
+    dd_abs = summary.get("max_drawdown_dollars")
+    dd_pct = summary.get("max_drawdown_pct")
+    wr_s = f"{wr:.2%}" if wr is not None else "n/a"
+    exp_s = f"{exp:+,.4f}" if exp is not None else "n/a"
+    if dd_abs is not None and dd_pct is not None:
+        dd_s = f"${dd_abs:,.2f} ({dd_pct:.2%})"
+    else:
+        dd_s = "n/a"
+    console.print(
+        f"Win rate {wr_s}  |  Expectancy {exp_s} USDT/trade  |  Max DD {dd_s}"
     )
     sh = summary.get("sharpe_stub") or {}
     if sh.get("n_a") or sh.get("value") is None:
-        console.print(f"Sharpe stub: n/a ({sh.get('reason')})")
+        console.print(f"Sharpe stub (all): n/a ({sh.get('reason')})")
     else:
         console.print(
-            f"Sharpe stub: {sh['value']:.4f} "
+            f"Sharpe stub (all): {sh['value']:.4f} "
             f"(paper-gate threshold {sh.get('paper_gate_threshold', 1.0)} — not auto-gated)"
         )
+    shr = summary.get("sharpe_stub_run") or {}
+    if shr.get("n_a") or shr.get("value") is None:
+        console.print(f"Sharpe stub (run): n/a ({shr.get('reason')})")
+    else:
+        console.print(f"Sharpe stub (run): {shr['value']:.4f}")
+    if summary.get("feed_note"):
+        console.print(f"[dim]{summary['feed_note']}[/dim]")
 
 
 @cli.command("paper-run")
