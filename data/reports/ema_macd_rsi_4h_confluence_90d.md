@@ -1,9 +1,9 @@
 # Real-data paper harness report
 
-- Generated: `2026-08-22T08:02:50.761422+00:00`
+- Generated: `2026-08-22T08:09:00.030614+00:00`
 - Source(s): `{'BTCUSDT': 'okx_usdtm_swap_prefetch:okx', 'ETHUSDT': 'okx_usdtm_swap_prefetch:okx'}`
 - Symbols: `['BTCUSDT', 'ETHUSDT']`
-- Days requested: `90.0` / span `89.934`
+- Days requested: `90.0` / span `89.9306`
 - Live orders: **false** (paper only)
 
 ## Combined metrics
@@ -35,7 +35,7 @@
 
 ```json
 {
-  "timeline_bars": 25902,
+  "timeline_bars": 25901,
   "symbols": [
     "BTCUSDT",
     "ETHUSDT"
@@ -44,8 +44,8 @@
   "per_symbol": {
     "BTCUSDT": {
       "source": "okx_usdtm_swap_prefetch:okx",
-      "bars_5m": 25902,
-      "span_days": 89.93402777777777,
+      "bars_5m": 25901,
+      "span_days": 89.93055555555556,
       "oi_known": false,
       "oi_coverage": 0.0,
       "funding_coverage": 1.0,
@@ -54,8 +54,8 @@
     },
     "ETHUSDT": {
       "source": "okx_usdtm_swap_prefetch:okx",
-      "bars_5m": 25902,
-      "span_days": 89.93402777777777,
+      "bars_5m": 25901,
+      "span_days": 89.93055555555556,
       "oi_known": false,
       "oi_coverage": 0.0,
       "funding_coverage": 1.0,

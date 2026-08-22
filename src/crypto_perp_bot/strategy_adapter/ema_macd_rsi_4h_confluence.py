@@ -200,11 +200,28 @@ class EmaMacdRsi4hConfluence(StrategyAdapter):
         bar_5m_ts = _as_utc(candles_5m[-1].ts)
         at_4h_close = is_4h_bar_close(bar_5m_ts)
 
+        # Fast path: flat + not 4h close → nothing to do (skip heavy resample)
+        flat = position is None or position.total_size <= 0
+        if flat and not at_4h_close:
+            self._live.pop(symbol, None)
+            return []
+
+        # Manage open without full 4h work unless checking EMA exit
+        if not flat and not at_4h_close:
+            return self._manage_open(
+                symbol=symbol,
+                book=book,
+                position=position,
+                bars_4h=[],
+                at_4h_close=False,
+                bar_5m_ts=bar_5m_ts,
+            )
+
         bars_4h = resample_4h_group48(candles_5m)
         if len(bars_4h) < MIN_4H_BARS:
             return []
 
-        if position is not None and position.total_size > 0:
+        if not flat:
             return self._manage_open(
                 symbol=symbol,
                 book=book,
@@ -215,9 +232,6 @@ class EmaMacdRsi4hConfluence(StrategyAdapter):
             )
 
         self._live.pop(symbol, None)
-
-        if not at_4h_close:
-            return []
 
         blocked = self._no_reentry_ts.get(symbol)
         if blocked is not None and int(blocked.timestamp()) == int(bar_5m_ts.timestamp()):

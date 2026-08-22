@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-08-22T08:02:50.761422+00:00",
+  "generated_at": "2026-08-22T08:09:00.030614+00:00",
   "equity_start": 1000.0,
   "equity_end": 903.7284,
   "pnl_total": -96.2716,
@@ -44,7 +44,7 @@
     "profit_factor": 0.2508
   },
   "data_quality": {
-    "timeline_bars": 25902,
+    "timeline_bars": 25901,
     "symbols": [
       "BTCUSDT",
       "ETHUSDT"
@@ -53,8 +53,8 @@
     "per_symbol": {
       "BTCUSDT": {
         "source": "okx_usdtm_swap_prefetch:okx",
-        "bars_5m": 25902,
-        "span_days": 89.93402777777777,
+        "bars_5m": 25901,
+        "span_days": 89.93055555555556,
         "oi_known": false,
         "oi_coverage": 0.0,
         "funding_coverage": 1.0,
@@ -63,8 +63,8 @@
       },
       "ETHUSDT": {
         "source": "okx_usdtm_swap_prefetch:okx",
-        "bars_5m": 25902,
-        "span_days": 89.93402777777777,
+        "bars_5m": 25901,
+        "span_days": 89.93055555555556,
         "oi_known": false,
         "oi_coverage": 0.0,
         "funding_coverage": 1.0,
@@ -92,7 +92,7 @@
   },
   "meta": {
     "days_requested": 90.0,
-    "span_days": 89.934,
+    "span_days": 89.9306,
     "symbols": [
       "BTCUSDT",
       "ETHUSDT"
@@ -110,8 +110,8 @@
     "pair_rounds": 0,
     "data_prefer": "okx",
     "funding_paid_net": 0.8973,
-    "bars_run": 13903,
-    "decision_bars_available": 13903,
+    "bars_run": 13902,
+    "decision_bars_available": 13902,
     "flattened_at_end": 0,
     "halted": false,
     "halt_reason": "",
@@ -154,7 +154,7 @@
     "latest_markdown": "/workspace/crypto-perp-bot/data/reports/real_paper_latest.md"
   },
   "equity_curve_summary": {
-    "points": 13904,
+    "points": 13903,
     "start": 1000.0,
     "end": 903.7284,
     "min": 871.3021,
@@ -184,9 +184,9 @@
     "ETHUSDT": "okx_usdtm_swap_prefetch:okx"
   },
   "days_requested": 90.0,
-  "days_available": 89.934,
+  "days_available": 89.9306,
   "days_shorter_than_requested": true,
-  "bars_run": 13903,
+  "bars_run": 13902,
   "live_orders": false,
   "feed_note": "Real-data paper harness \u2014 pass/fail does not unlock live. If span_days < days_requested, public API history was shorter."
 }
