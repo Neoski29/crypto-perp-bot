@@ -848,7 +848,7 @@ class PerpBot:
         strat_name = getattr(self.strategy, "name", "unknown")
         is_pair = strat_name == "btc_eth_log_spread_mr"
         if hybrid_add is None:
-            hybrid_add = strat_name not in ("funding_extreme_fade", "btc_eth_log_spread_mr")
+            hybrid_add = strat_name not in ("funding_extreme_fade", "btc_eth_log_spread_mr", "vwap_bounce_vol")
         hybrid_add = bool(hybrid_add)
         if hasattr(self.strategy, "allow_hybrid_add"):
             self.strategy.allow_hybrid_add = hybrid_add
@@ -1347,7 +1347,7 @@ class PerpBot:
         )
         stem = report_stem or (
             f"{strat_name}_{int(days)}d"
-            if strat_name in ("funding_extreme_fade", "btc_eth_log_spread_mr")
+            if strat_name in ("funding_extreme_fade", "btc_eth_log_spread_mr", "vwap_bounce_vol")
             else f"real_paper_{int(days)}d"
         )
         paths = write_reports(report, report_dir, stem=stem)

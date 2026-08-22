@@ -1,5 +1,6 @@
 from .base import StrategyAdapter
 from .btc_eth_log_spread_mr import BtcEthLogSpreadMR
+from .vwap_bounce_vol import VwapBounceVol
 from .funding_extreme_fade import FundingExtremeFade
 from .placeholder import PlaceholderMomentumStrategy
 from .vwap_funding import (
@@ -13,6 +14,7 @@ STRATEGIES = {
     VwapFundingStrategy.name: VwapFundingStrategy,
     FundingExtremeFade.name: FundingExtremeFade,
     BtcEthLogSpreadMR.name: BtcEthLogSpreadMR,
+    VwapBounceVol.name: VwapBounceVol,
     PlaceholderMomentumStrategy.name: PlaceholderMomentumStrategy,
 }
 
@@ -34,6 +36,15 @@ def build_strategy(name: str, **kwargs):
             "size_usd",
         }
         kwargs = {k: v for k, v in kwargs.items() if k in allowed}
+    elif cls is VwapBounceVol:
+        allowed = {
+            "leverage",
+            "taker_fee",
+            "maker_fee",
+            "allow_hybrid_add",
+            "size_usd",
+        }
+        kwargs = {k: v for k, v in kwargs.items() if k in allowed}
     return cls(**kwargs)
 
 
@@ -43,6 +54,7 @@ __all__ = [
     "VwapFundingStrategy",
     "FundingExtremeFade",
     "BtcEthLogSpreadMR",
+    "VwapBounceVol",
     "STRATEGIES",
     "build_strategy",
     "be_plus_fees_stop",

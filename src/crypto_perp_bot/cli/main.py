@@ -218,13 +218,20 @@ def _run_real(
         f"[bold]Real-data paper harness[/bold] days={days} symbols={','.join(symbols)} "
         f"strategy={strategy} equity={equity}"
     )
-    pair_strats = {"btc_eth_log_spread_mr", "funding_extreme_fade"}
-    prefer = "okx" if strategy in pair_strats or strategy.endswith("_mr") else "mexc"
-    if strategy == "btc_eth_log_spread_mr":
-        prefer = "okx"
+    okx_strats = {
+        "btc_eth_log_spread_mr",
+        "funding_extreme_fade",
+        "vwap_bounce_vol",
+    }
+    prefer = "okx" if strategy in okx_strats or strategy.endswith("_mr") else "mexc"
     bot = _bot(seed=0, strategy_name=strategy)
     stem = None
-    if strategy in ("funding_extreme_fade", "btc_eth_log_spread_mr"):
+    hybrid_off = {
+        "funding_extreme_fade",
+        "btc_eth_log_spread_mr",
+        "vwap_bounce_vol",
+    }
+    if strategy in hybrid_off or strategy in okx_strats:
         stem = f"{strategy}_{int(days)}d"
     summary = bot.run_paper_real(
         days=float(days),
@@ -233,7 +240,7 @@ def _run_real(
         strategy_name=strategy,
         equity_start=float(equity),
         prefer=prefer,
-        hybrid_add=False if strategy in ("funding_extreme_fade", "btc_eth_log_spread_mr") else None,
+        hybrid_add=False if strategy in hybrid_off else None,
         report_stem=stem,
     )
     console.print_json(data=summary)
@@ -292,7 +299,7 @@ def _run_real(
     "--strategy",
     default="vwap_funding_ab",
     show_default=True,
-    help="Strategy name (vwap_funding_ab | funding_extreme_fade | btc_eth_log_spread_mr)",
+    help="Strategy name (vwap_funding_ab | funding_extreme_fade | btc_eth_log_spread_mr | vwap_bounce_vol)",
 )
 @click.option(
     "--equity",
