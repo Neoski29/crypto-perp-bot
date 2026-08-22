@@ -55,7 +55,10 @@ class PerpBot:
         # Default: Mr Market Setup A/B (vwap_funding_ab). Placeholder kept for smoke imports.
         self.strategy = VwapFundingStrategy(
             leverage=min(3.0, unlocked),
+            taker_fee=self.settings.taker_fee,
         )
+        # Reload persisted learning knobs onto the live strategy (restarts).
+        self.learning.apply_to_strategy(self.strategy)
 
         eq = self.store.get_float("equity", self.settings.paper_equity)
         self.equity = eq
@@ -165,7 +168,7 @@ class PerpBot:
             )
             for intent in intents:
                 dec = self.risk.validate_open(
-                    intent, self.equity, book=book, halted=self.kill.halted
+                    intent, self.equity, book=ctx["book"], halted=self.kill.halted
                 )
                 out.append(
                     {
@@ -187,5 +190,17 @@ class PerpBot:
             sym: self.feed.snapshot(sym) for sym in list(self.matcher.positions.keys())
         }
         result = self.kill.execute(self.matcher.flatten_all, books, reason)
+        self.persist_runtime()
+        return result
+
+    def review_learning(
+        self, suggested: tuple[str, float] | None = None
+    ) -> dict[str, Any] | None:
+        """One-variable review when due; apply accepted knob to live VwapFundingStrategy."""
+        result = self.learning.review_if_due(
+            self.store.closed_trade_count(),
+            suggested=suggested,
+            strategy=self.strategy,
+        )
         self.persist_runtime()
         return result

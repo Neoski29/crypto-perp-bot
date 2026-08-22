@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from datetime import datetime, timedelta, timezone
 
 from crypto_perp_bot.models import (
@@ -14,6 +16,7 @@ from crypto_perp_bot.models import (
 )
 from crypto_perp_bot.strategy_adapter.vwap_funding import (
     VwapFundingStrategy,
+    be_plus_fees_stop,
     clamp_stop,
     trail_stop_at_r,
 )
@@ -498,3 +501,100 @@ def test_bot_status_strategy_name():
     st = bot.status()
     assert st["strategy"] == "vwap_funding_ab"
     assert st["paper_gate"]["live_orders"] is False
+
+
+def test_plus_one_r_trail_moves_to_be_plus_fees_long():
+    """At +1R unrealized, trail locks to entry*(1+2*taker_fee), not 1.0×ATR from mark."""
+    taker = 0.0008
+    strat = VwapFundingStrategy(taker_fee=taker)
+    entry = 100.0
+    stop_distance = 1.0  # initial stop at 99
+    mark = 101.0  # +1R
+    atr_style = mark - 1.0 * stop_distance  # 100.0 — wrong under BE+fees rule
+    be = be_plus_fees_stop(Side.LONG, entry, taker)
+    assert be == pytest.approx(entry * (1.0 + 2.0 * taker))
+
+    proposed = trail_stop_at_r(
+        Side.LONG,
+        entry=entry,
+        stop_distance=stop_distance,
+        mark=mark,
+        r_hit=1.0,
+        trail_mult=1.0,
+        current_effective=99.0,
+        taker_fee=taker,
+    )
+    assert proposed == pytest.approx(be)
+    assert proposed == pytest.approx(100.16)
+    assert proposed != pytest.approx(atr_style)
+
+    strat._live[SYM] = {
+        "bars_open": 0,
+        "max_hold": 48,
+        "stop_distance": stop_distance,
+        "entry": entry,
+        "side": Side.LONG,
+        "setup": "A",
+        "effective_stop": 99.0,
+        "original_size_usd": 200.0,
+        "trail": {"m1": 1.0, "m15": 0.75, "m25": 0.5},
+    }
+    pos = Position(
+        symbol=SYM,
+        side=Side.LONG,
+        leverage=3.0,
+        legs=[PositionLeg(entry_price=entry, size=0.01, stop_price=99.0)],
+        trail_stop=99.0,
+    )
+    cs = _flat_session(55, px=mark)
+    book = _book(mid=mark)
+    strat.on_bar(SYM, cs, book, position=pos)
+    assert strat._live[SYM]["effective_stop"] == pytest.approx(be)
+
+
+def test_plus_one_r_trail_moves_to_be_plus_fees_short():
+    """Short mirror: entry*(1-2*taker_fee) at +1R."""
+    taker = 0.0008
+    entry = 100.0
+    stop_distance = 1.0
+    mark = 99.0  # +1R short
+    be = be_plus_fees_stop(Side.SHORT, entry, taker)
+    assert be == pytest.approx(entry * (1.0 - 2.0 * taker))
+    atr_style = mark + 1.0 * stop_distance  # 100.0
+    proposed = trail_stop_at_r(
+        Side.SHORT,
+        entry=entry,
+        stop_distance=stop_distance,
+        mark=mark,
+        r_hit=1.05,
+        trail_mult=1.0,
+        current_effective=101.0,
+        taker_fee=taker,
+    )
+    assert proposed == pytest.approx(be)
+    assert proposed == pytest.approx(99.84)
+    assert proposed != pytest.approx(atr_style)
+
+    strat = VwapFundingStrategy(taker_fee=taker)
+    strat._live[SYM] = {
+        "bars_open": 0,
+        "max_hold": 48,
+        "stop_distance": stop_distance,
+        "entry": entry,
+        "side": Side.SHORT,
+        "setup": "A",
+        "effective_stop": 101.0,
+        "original_size_usd": 200.0,
+        "trail": {"m1": 1.0, "m15": 0.75, "m25": 0.5},
+    }
+    pos = Position(
+        symbol=SYM,
+        side=Side.SHORT,
+        leverage=3.0,
+        legs=[PositionLeg(entry_price=entry, size=0.01, stop_price=101.0)],
+        trail_stop=101.0,
+    )
+    cs = _flat_session(55, px=mark)
+    book = _book(mid=mark)
+    strat.on_bar(SYM, cs, book, position=pos)
+    assert strat._live[SYM]["effective_stop"] == pytest.approx(be)

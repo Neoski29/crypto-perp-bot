@@ -2,6 +2,7 @@
 Learning loop: review every 30 closes OR 3 days (whichever first);
 change ONE variable at a time; no LLM every bar.
 Reject updates that weaken risk. Persist state.
+Default path tunes VwapFundingStrategy (vwap_funding_ab) knobs only.
 """
 
 from __future__ import annotations
@@ -14,12 +15,18 @@ from crypto_perp_bot.config.settings import LEARN_EVERY_CLOSES, LEARN_EVERY_DAYS
 from crypto_perp_bot.models import utcnow
 from crypto_perp_bot.persistence.store import Store
 
-# Variables that may be tuned (never risk ceilings)
+# Variables that may be tuned on VwapFundingStrategy (never risk ceilings).
+# Old placeholder knobs (momentum_bps / stop_bps / atr_trail_mult / expected_edge_bps)
+# are intentionally absent from the default bot path.
 TUNABLE = (
-    "atr_trail_mult",
-    "momentum_bps",
-    "stop_bps",
-    "expected_edge_bps",
+    "vwap_buffer_bps",
+    "vol_mult",
+    "funding_skip",
+    "funding_fade_enter",
+    "atr_stop_mult",
+    "trail_m1",
+    "trail_m15",
+    "trail_m25",
 )
 
 # Hard floors/ceilings — learning may NOT loosen risk
@@ -28,33 +35,32 @@ RISK_IMMUTABLE = {
     "hard_cap_leverage_floor_when_liq_unsafe": 5.0,
 }
 
-
 @dataclass
 class LearningState:
-    atr_trail_mult: float = 1.5
-    momentum_bps: float = 5.0
-    stop_bps: float = 25.0
-    expected_edge_bps: float = 40.0
+    vwap_buffer_bps: float = 5.0
+    vol_mult: float = 1.2
+    funding_skip: float = 0.0005
+    funding_fade_enter: float = 0.0008
+    atr_stop_mult: float = 1.0
+    trail_m1: float = 1.0
+    trail_m15: float = 0.75
+    trail_m25: float = 0.5
     last_review_at: Optional[datetime] = None
     last_review_close_count: int = 0
     pending_variable: Optional[str] = None
     history: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "atr_trail_mult": self.atr_trail_mult,
-            "momentum_bps": self.momentum_bps,
-            "stop_bps": self.stop_bps,
-            "expected_edge_bps": self.expected_edge_bps,
-            "last_review_at": self.last_review_at.isoformat() if self.last_review_at else None,
-            "last_review_close_count": self.last_review_close_count,
-            "pending_variable": self.pending_variable,
-        }
+        d: dict[str, Any] = {k: float(getattr(self, k)) for k in TUNABLE}
+        d["last_review_at"] = self.last_review_at.isoformat() if self.last_review_at else None
+        d["last_review_close_count"] = self.last_review_close_count
+        d["pending_variable"] = self.pending_variable
+        return d
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "LearningState":
         ls = cls()
-        for k in ("atr_trail_mult", "momentum_bps", "stop_bps", "expected_edge_bps"):
+        for k in TUNABLE:
             if k in d:
                 setattr(ls, k, float(d[k]))
         if d.get("last_review_at"):
@@ -67,18 +73,22 @@ class LearningState:
 def weakens_risk(variable: str, old: float, new: float) -> bool:
     """
     Reject if update would weaken risk controls.
-    - Increasing max risk → reject (immutable anyway)
-    - Widening stop_bps → more risk per trade → reject
-    - Decreasing expected_edge_bps below fee floor is ok strategically but
-      loosening risk knobs is not.
+    Learning must NEVER touch risk-engine hard caps (1% equity / leverage).
+    Also reject wider stops, looser trails, or more permissive funding_skip.
     """
-    if variable in ("max_risk_pct", "hard_cap_leverage"):
+    if variable in (
+        "max_risk_pct",
+        "hard_cap_leverage",
+        "hard_cap_leverage_floor_when_liq_unsafe",
+        "unlocked_leverage",
+    ):
         return True  # never touch via learning
-    if variable == "stop_bps" and new > old:
-        return True  # wider stop = more $ risk for same size
-    if variable == "atr_trail_mult" and new > old * 1.5:
-        # Large trail widen ≈ more risk — reject aggressive loosen
-        return True
+    if variable == "atr_stop_mult" and new > old:
+        return True  # larger stop distance = more $ risk
+    if variable == "funding_skip" and new > old:
+        return True  # admits worse-funded entries
+    if variable in ("trail_m1", "trail_m15", "trail_m25") and new > old:
+        return True  # looser ATR trail = more giveback
     return False
 
 
@@ -118,14 +128,33 @@ class LearningLoop:
             time_due = (now - self.state.last_review_at) >= timedelta(days=self.every_days)
         return closes_due or time_due
 
+    def apply_to_strategy(self, strategy: Any) -> list[str]:
+        """
+        Copy accepted tunables onto a live strategy instance (e.g. VwapFundingStrategy).
+        Only sets attributes that exist on the strategy. Returns names applied.
+        """
+        applied: list[str] = []
+        for k in TUNABLE:
+            if hasattr(strategy, k):
+                setattr(strategy, k, float(getattr(self.state, k)))
+                applied.append(k)
+        return applied
+
+    def knobs_from_strategy(self, strategy: Any) -> None:
+        """Seed learning state from strategy attributes (startup sync before first review)."""
+        for k in TUNABLE:
+            if hasattr(strategy, k):
+                setattr(self.state, k, float(getattr(strategy, k)))
+
     def propose_one_change(
         self,
         variable: str,
         new_value: float,
         *,
         force_reject_risk_weaken: bool = True,
+        strategy: Any = None,
     ) -> dict[str, Any]:
-        """Change ONE variable; reject if weakens risk."""
+        """Change ONE variable; reject if weakens risk; optionally apply to strategy."""
         if variable not in TUNABLE:
             result = {
                 "accepted": False,
@@ -149,16 +178,27 @@ class LearningLoop:
         reason = "accepted single-variable update"
         self.store.log_learning(variable, str(old), str(new_value), True, reason)
         self.save()
+        if strategy is not None:
+            self.apply_to_strategy(strategy)
         return {"accepted": True, "reason": reason, "old": old, "new": new_value}
 
     def review_if_due(
         self,
         closed_trade_count: int,
         suggested: Optional[tuple[str, float]] = None,
+        *,
+        strategy: Any = None,
     ) -> Optional[dict[str, Any]]:
         if not self.due(closed_trade_count):
             return None
         if suggested is None:
-            # Default tiny tweak: slightly tighter trail (does not weaken risk)
-            suggested = ("atr_trail_mult", max(1.0, self.state.atr_trail_mult * 0.95))
-        return self.propose_one_change(suggested[0], suggested[1])
+            # Default tiny tweak: slightly tighter ATR stop (does not weaken risk)
+            suggested = (
+                "atr_stop_mult",
+                max(0.5, self.state.atr_stop_mult * 0.95),
+            )
+        return self.propose_one_change(suggested[0], suggested[1], strategy=strategy)
+
+    def next_default_suggestion(self) -> tuple[str, float]:
+        """Deterministic one-knob suggestion for reviews (risk-neutral / tightening)."""
+        return ("atr_stop_mult", max(0.5, self.state.atr_stop_mult * 0.95))

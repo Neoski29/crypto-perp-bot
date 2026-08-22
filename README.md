@@ -67,7 +67,9 @@ pytest -q
    - (c) combined remaining risk if both stops hit **≤ 1%** equity (at add decision)  
    - (d) **tighter trail** on whole position after add  
    - No add if funding adverse or spread blown vs config.
-4. **Never widen stops.** Progressive ATR trailing (configurable `ATR_TRAIL_MULT`).
+4. **Never widen stops.** Progressive R-multiple trailing via `meta["trail"]`
+   (`m1` / `m15` / `m25`). At **+1R**, trail locks to **break-even + fees**
+   (long: `entry*(1+2*taker_fee)`; short: mirror), not merely 1.0×ATR from mark.
 5. **Daily kill / circuit breaker**: flatten all + halt. `revoke_api_key()` stub (no-op in paper).
 
 ## Universe
@@ -96,8 +98,13 @@ cli/              status / scan / smoke / kill
 ## Learning loop
 
 - Review every **30 closes OR 3 days** (whichever first).
-- Change **one** tunable variable at a time (`atr_trail_mult`, `momentum_bps`, `stop_bps`, `expected_edge_bps`).
-- **Reject** updates that widen stops or touch immutable risk ceilings.
+- Change **one** tunable on the default `vwap_funding_ab` strategy at a time:
+  `vwap_buffer_bps`, `vol_mult`, `funding_skip`, `funding_fade_enter`,
+  `atr_stop_mult`, `trail_m1`, `trail_m15`, `trail_m25`.
+- Accepted knobs are applied to the live `VwapFundingStrategy` and persisted (reloads on restart).
+- Old placeholder knobs (`momentum_bps`, `stop_bps`, …) are **not** on the default bot path.
+- **Reject** updates that widen stops, raise `funding_skip`, loosen trails, or touch immutable
+  risk ceilings (1% equity / leverage caps — learning never touches the risk engine hard caps).
 - No LLM every bar. State persisted in SQLite.
 
 ## Safety

@@ -36,6 +36,16 @@ def clamp_stop(side: Side, proposed: float, current_effective: float) -> float:
     return min(proposed, current_effective)
 
 
+def be_plus_fees_stop(side: Side, entry: float, taker_fee: float) -> float:
+    """
+    Break-even + round-trip taker fees.
+    Long: entry * (1 + 2 * taker_fee); short: entry * (1 - 2 * taker_fee).
+    """
+    if side == Side.LONG:
+        return entry * (1.0 + 2.0 * taker_fee)
+    return entry * (1.0 - 2.0 * taker_fee)
+
+
 def trail_stop_at_r(
     side: Side,
     entry: float,
@@ -44,11 +54,22 @@ def trail_stop_at_r(
     r_hit: float,
     trail_mult: float,
     current_effective: float,
+    *,
+    taker_fee: float | None = None,
 ) -> float:
     """
-    After reaching `r_hit` R multiples of initial stop_distance, trail by
-    trail_mult * stop_distance from mark. Never widens vs current_effective.
+    After reaching `r_hit` R multiples of initial stop_distance:
+    - At +1R (r_hit >= 1 and trail_mult used as ATR trail OR caller passes
+      the dedicated BE path via be_plus_fees_stop): prefer BE+fees when
+      taker_fee is provided and r_hit is in [1.0, 1.5).
+    - At +1.5R / +2.5R: trail by trail_mult * stop_distance from mark.
+    Never widens vs current_effective.
     """
+    # +1R special case: lock to break-even + fees (not merely 1.0×ATR from mark)
+    if taker_fee is not None and 1.0 <= r_hit < 1.5:
+        proposed = be_plus_fees_stop(side, entry, taker_fee)
+        return clamp_stop(side, proposed, current_effective)
+
     _ = r_hit  # caller decides when R is hit; distance uses trail_mult
     trail_dist = trail_mult * stop_distance
     if side == Side.LONG:
@@ -83,6 +104,7 @@ class VwapFundingStrategy(StrategyAdapter):
         max_spread_bps: float = 3.0,
         oi_trap_pct: float = 0.02,
         round_trip_fee_bps: float = ROUND_TRIP_TAKER_BPS,
+        taker_fee: float = 0.0008,
     ) -> None:
         self.vwap_buffer_bps = vwap_buffer_bps
         self.vol_mult = vol_mult
@@ -101,6 +123,7 @@ class VwapFundingStrategy(StrategyAdapter):
         self.max_spread_bps = max_spread_bps
         self.oi_trap_pct = oi_trap_pct
         self.round_trip_fee_bps = round_trip_fee_bps
+        self.taker_fee = taker_fee
         # Per-symbol live meta for time-stop / trail (paper)
         self._live: dict[str, dict[str, Any]] = {}
 
@@ -438,14 +461,9 @@ class VwapFundingStrategy(StrategyAdapter):
             else:
                 r_now = (entry - mark) / stop_distance
             trail = live.get("trail") or {}
-            mult = None
+            proposed = None
             if r_now >= 2.5:
                 mult = float(trail.get("m25", self.trail_m25))
-            elif r_now >= 1.5:
-                mult = float(trail.get("m15", self.trail_m15))
-            elif r_now >= 1.0:
-                mult = float(trail.get("m1", self.trail_m1))
-            if mult is not None:
                 proposed = trail_stop_at_r(
                     side,
                     entry,
@@ -455,6 +473,30 @@ class VwapFundingStrategy(StrategyAdapter):
                     mult,
                     current_stop,
                 )
+            elif r_now >= 1.5:
+                mult = float(trail.get("m15", self.trail_m15))
+                proposed = trail_stop_at_r(
+                    side,
+                    entry,
+                    stop_distance,
+                    mark,
+                    r_now,
+                    mult,
+                    current_stop,
+                )
+            elif r_now >= 1.0:
+                # +1R → break-even + fees (NOT merely trail_m1 × ATR from mark)
+                proposed = trail_stop_at_r(
+                    side,
+                    entry,
+                    stop_distance,
+                    mark,
+                    r_now,
+                    float(trail.get("m1", self.trail_m1)),
+                    current_stop,
+                    taker_fee=self.taker_fee,
+                )
+            if proposed is not None:
                 # Store tightened stop; emit CLOSE only on time/stop breach
                 live["effective_stop"] = proposed
                 current_stop = proposed
