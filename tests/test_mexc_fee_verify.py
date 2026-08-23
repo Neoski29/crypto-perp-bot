@@ -1,0 +1,278 @@
+"""Unit tests for scripts/mexc_fee_verify.py (no live keys, no H8b loop)."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import importlib.util
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "mexc_fee_verify.py"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("mexc_fee_verify", SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def fv():
+    return _load()
+
+
+def test_header_documents_sign_algorithm():
+    text = SCRIPT.read_text(encoding="utf-8")
+    head = "\n".join(text.splitlines()[:9])
+    assert "HMAC-SHA256" in head
+    assert "accessKey + Request-Time + paramString" in head
+    assert "GET/DELETE" in head
+    assert "POST" in head
+    assert "602" in head
+
+
+def test_sign_matches_official_java_vector(fv):
+    access = "mx-access"
+    secret = "mx-secret"
+    ts = "1718000000000"
+    body = '{"symbol":"BTC_USDT","vol":1}'
+    target = access + ts + body
+    expect = hmac.new(secret.encode(), target.encode(), hashlib.sha256).hexdigest()
+    assert fv.sign_hex(access, secret, ts, body) == expect
+    assert fv.sign_target(access, ts, body) == target
+
+
+def test_get_kv_sorted_omits_null(fv):
+    assert fv.kv_param_string({"symbol": "BTC_USDT", "page_num": 1, "skip": None}) == (
+        "page_num=1&symbol=BTC_USDT"
+    )
+    assert fv.kv_param_string(None) == ""
+    assert fv.kv_param_string({}) == ""
+
+
+def test_post_json_is_compact_and_unsigned_path_empty(fv):
+    body = {"symbol": "BTC_USDT", "price": 50000, "vol": 1, "side": 1, "type": 1, "openType": 1, "leverage": 5}
+    dumped = fv.compact_json(body)
+    assert dumped == json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+    assert " " not in dumped
+    # path params are not part of paramString
+    assert fv.kv_param_string(None) == ""
+
+
+def test_request_headers_keep_openapi_case(fv):
+    req = fv._CasedRequest(
+        "https://api.mexc.com/api/v1/private/account/asset/USDT",
+        method="GET",
+        headers={
+            "ApiKey": "k",
+            "Request-Time": "1",
+            "Signature": "sig",
+            "Content-Type": "application/json",
+        },
+    )
+    combined = {**req.headers, **req.unredirected_hdrs}
+    assert combined.get("ApiKey") == "k"
+    assert combined.get("Request-Time") == "1"
+    assert combined.get("Signature") == "sig"
+    assert "Apikey" not in combined
+    assert "Request-time" not in combined
+
+
+def test_form_vs_json_signatures_differ(fv):
+    access, secret, ts = "k", "s", "1"
+    body = {"symbol": "BTC_USDT", "vol": 1}
+    json_sig = fv.sign_hex(access, secret, ts, fv.compact_json(body))
+    form_sig = fv.sign_hex(access, secret, ts, fv.kv_param_string(body))
+    assert json_sig != form_sig
+
+
+def test_vol_hard_cap(fv):
+    assert fv.cap_vol(99) == 1
+    assert fv.cap_vol(1) == 1
+    assert fv.VOL_CAP == 1
+
+
+def test_one_line_format_and_bps(fv):
+    line = fv.one_line(
+        maker_bps=6.0,
+        taker_bps=8.0,
+        method="far_cancel",
+        success=True,
+        detail="ok",
+    )
+    assert line == (
+        "fee_verify maker_bps=6 taker_bps=8 method=far_cancel success=true detail=ok"
+    )
+    missing = fv.one_line(
+        maker_bps=None,
+        taker_bps=None,
+        method="min_roundtrip",
+        success=False,
+        detail="fees_missing",
+    )
+    assert missing.startswith("fee_verify maker_bps=? taker_bps=? method=min_roundtrip")
+    assert " success=false " in f" {missing} "
+
+
+def test_redact_never_leaks_secrets(fv):
+    out = fv.redact("key=abcSECRET99 header=abcSECRET99", "abcSECRET99")
+    assert "abcSECRET99" not in out
+    assert "<redacted>" in out
+
+
+def test_missing_env_one_line(fv, monkeypatch, capsys):
+    monkeypatch.delenv("MEXC_API_KEY", raising=False)
+    monkeypatch.delenv("MEXC_API_SECRET", raising=False)
+    rc = fv.main()
+    captured = capsys.readouterr()
+    assert captured.out.count("\n") == 1
+    line = captured.out.strip()
+    assert line.startswith("fee_verify ")
+    assert "success=false" in line
+    assert "missing_env" in line
+    assert rc == 1
+
+
+def test_no_h8b_import_in_script():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "h8b" not in text.lower()
+    assert "paper_live" not in text
+    assert "run_h8b" not in text
+
+
+def test_bps_from_order_and_rate(fv):
+    order = {
+        "dealAvgPrice": 100000,
+        "dealVol": 1,
+        "takerFee": 0.008,  # 0.008 / (100000*1*0.0001) = 0.0008 = 8 bps
+        "makerFee": 0,
+    }
+    maker, taker = fv.bps_from_order(order, 0.0001)
+    assert maker is None
+    assert taker == pytest.approx(8.0)
+    m, t, src = fv.bps_from_fee_rate({"realMakerFee": 0.0006, "realTakerFee": 0.0008})
+    assert m == pytest.approx(6.0)
+    assert t == pytest.approx(8.0)
+    assert src == "tiered_real"
+
+
+class _FakeHTTP:
+    def __init__(self, routes: dict[str, dict]):
+        self.routes = routes
+        self.posts: list[tuple[str, bytes, str]] = []
+
+    def __call__(self, req, context=None, timeout=15.0):
+        url = req.full_url
+        method = req.get_method()
+        body = req.data or b""
+        ctype = req.headers.get("Content-type") or req.headers.get("Content-Type") or ""
+        if method == "POST":
+            self.posts.append((url, body, ctype))
+        payload = None
+        for key, value in self.routes.items():
+            if key in url:
+                payload = value
+                break
+        if payload is None:
+            payload = {"success": False, "code": 404, "message": "no_route"}
+        raw = json.dumps(payload).encode()
+
+        class _Resp:
+            status = 200
+
+            def read(self):
+                return raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        return _Resp()
+
+
+def test_mocked_far_cancel_json_sign(fv, monkeypatch, capsys):
+    monkeypatch.setenv("MEXC_API_KEY", "test-key-AAA")
+    monkeypatch.setenv("MEXC_API_SECRET", "test-secret-BBB")
+    monkeypatch.setenv("MEXC_FEE_VERIFY_ROUNDTRIP", "0")
+    routes = {
+        "/api/v1/contract/ping": {"success": True, "code": 0, "data": int(1e13)},
+        "/api/v1/private/account/asset/USDT": {
+            "success": True,
+            "code": 0,
+            "data": {"currency": "USDT", "availableBalance": 20},
+        },
+        "/api/v1/private/position/open_positions": {"success": True, "code": 0, "data": []},
+        "/api/v1/contract/ticker": {
+            "success": True,
+            "code": 0,
+            "data": {"symbol": "BTC_USDT", "lastPrice": 100000},
+        },
+        "/api/v1/contract/detail": {
+            "success": True,
+            "code": 0,
+            "data": {"symbol": "BTC_USDT", "contractSize": 0.0001, "priceUnit": 0.5},
+        },
+        "/api/v1/private/order/create": {
+            "success": True,
+            "code": 0,
+            "data": {"orderId": "oid-1", "ts": 1},
+        },
+        "/api/v1/private/order/cancel": {"success": True, "code": 0, "data": [{"errorCode": 0}]},
+        "/api/v1/private/order/get/oid-1": {
+            "success": True,
+            "code": 0,
+            "data": {"orderId": "oid-1", "makerFee": 0, "takerFee": 0, "dealVol": 0},
+        },
+        "/api/v1/private/account/tiered_fee_rate/v2": {
+            "success": True,
+            "code": 0,
+            "data": {"realMakerFee": 0.0006, "realTakerFee": 0.0008},
+        },
+    }
+    fake = _FakeHTTP(routes)
+    monkeypatch.setattr(fv.urllib.request, "urlopen", fake)
+    rc = fv.main()
+    out = capsys.readouterr().out.strip()
+    assert rc == 0
+    assert out.startswith("fee_verify maker_bps=6 taker_bps=8 method=far_cancel success=true")
+    assert "test-key-AAA" not in out
+    assert "test-secret-BBB" not in out
+    # official POST: JSON body signed (create uses json variant)
+    create_posts = [p for p in fake.posts if "order/create" in p[0]]
+    assert create_posts
+    raw_body = create_posts[0][1]
+    assert raw_body.startswith(b"{")
+    payload = json.loads(raw_body)
+    assert payload["vol"] == 1
+    assert payload["leverage"] == 5
+    assert payload["openType"] == 1
+    assert payload["side"] == 1
+    assert payload["price"] == 50000
+
+
+def test_post_retries_form_after_json_602(fv, monkeypatch):
+    monkeypatch.setenv("MEXC_API_KEY", "k")
+    monkeypatch.setenv("MEXC_API_SECRET", "s")
+    seen: list[str] = []
+
+    def fake_post(self, path, body, *, variant="json"):
+        seen.append(variant)
+        if variant == "json":
+            return {"success": False, "code": 602, "message": "Confirming signature failed"}
+        return {"success": True, "code": 0, "data": {"orderId": "x"}}
+
+    client = fv.MexcFuturesClient("k", "s")
+    monkeypatch.setattr(fv.MexcFuturesClient, "private_post", fake_post)
+    payload, variant = client.post_retry_602("/api/v1/private/order/create", {"vol": 1})
+    assert variant == "form"
+    assert fv._ok(payload)
+    assert seen == ["json", "form"]
