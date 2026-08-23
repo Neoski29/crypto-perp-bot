@@ -4,7 +4,7 @@ Paper-first **USDT-M perpetual** bot with a **gated H8b live** path.
 
 **LIVE CAPS (do not violate):** `ccxt.mexc` swap only · H8b `signal_15m_maker` / BTCUSDT only · risk **2%** live equity · lev **≤3× isolated** · daily **−3%** kill · **max 1 / UTC day** · stop fib786 **≥0.4%** · TP **+2.5R** · BE@+1R · time-stop **90m** · fees maker **0.06%** / taker **0.08%** · **withdraw never**.
 
-**ARM/WATCH OK.** Live entries **DEFER** until `fetch_balance` equity is **~$1000** after top-up. Dashboard flag at ~$76: `can_enter=false` · `margin_need≈127` · `avail≈76`. **No margin-cap / ~1.2% undersize.** No 1-contract smoke unless Pedro asks. Cloud has **no keys** — code only.
+**Deposit cleared** (reported $1076.30). Live `can_enter` is **true** when Mac `fetch_balance` equity ≥ **$1000**. Still 2% / lev≤3× / ccxt only / no smoke. Cloud has **no keys** — code only. Pedro: `git pull` and restart the Mac runner (`docs/H8b-LIVE-MAC.md`).
 
 Details: [`docs/H8b-LIVE-CAPS.md`](docs/H8b-LIVE-CAPS.md) · Mac overnight: [`docs/H8b-LIVE-MAC.md`](docs/H8b-LIVE-MAC.md).
 
@@ -38,7 +38,7 @@ perp-bot live pause
 perp-bot live flatten
 ```
 
-`create_order` stays gated until equity ≥ **$1000** and the full 2% @ ≥0.4% / 3× margin fits. Phone: same Wi‑Fi as the Mac — the script prints the LAN URL. See `docs/H8b-LIVE-MAC.md`.
+`create_order` stays gated until equity ≥ **$1000**. After that, a setup is skipped only if **that** stop is &lt;0.4% or **that** 2% margin &gt; avail. Phone: same Wi‑Fi as the Mac — the script prints the LAN URL. See `docs/H8b-LIVE-MAC.md`.
 
 ### Mac SSL (`CERTIFICATE_VERIFY_FAILED`)
 
@@ -65,7 +65,7 @@ Required before considering live (not implemented here):
 | DD limit enforced | Daily loss circuit breaker + 1% risk/trade |
 | 2× fee stress path | `edge_survives_fees(..., stress_mult=2)` |
 | Kill switch tested | Flatten all + halt; revoke-API-key stub |
-| Live orders | **H8b only** via `MexcCcxtBroker` (`ccxt.mexc` swap). Stub still raises. Gated by `defer_until_topup`. |
+| Live orders | **H8b only** via `MexcCcxtBroker` (`ccxt.mexc` swap). Stub still raises. Gated by $1000 equity floor + per-signal margin/stop. |
 
 ## Quick start
 
@@ -219,7 +219,7 @@ Dashboard **Start** runs **H8b** (`h8b_fib_15m`) on BTCUSDT live paper (15m fib-
 market_data/      paper feed + public 5m (certifi) + universe gates
 strategy_adapter/ H8b 15m maker (live) + paper strategies
 risk_engine/      all hard gates
-live/             LIVE CAPS + H8b always-on runner (defer_until_topup)
+live/             LIVE CAPS + H8b always-on runner ($1000 floor + per-signal skip)
 execution/        PaperMatcher + MexcClientStub + MexcCcxtBroker (ccxt.mexc swap)
 learning_loop/    30 closes OR 3 days; one variable; reject risk-weaken
 persistence/      SQLite (paper + live session meta)

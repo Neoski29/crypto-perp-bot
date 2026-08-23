@@ -42,7 +42,8 @@ def _snapshot() -> dict[str, Any]:
     day_pnl = float(st["equity"]) - float(st["day_start_equity"])
     from crypto_perp_bot.live.caps import computed_book_flag
 
-    book = computed_book_flag()
+    live = _live_snapshot() if _INCLUDE_LIVE else None
+    book = (live or {}).get("computed_book") or computed_book_flag()
     return {
         "paper": True,
         "live_locked": True,
@@ -60,8 +61,8 @@ def _snapshot() -> dict[str, Any]:
         "db_path": str(bot.store.db_path),
         **extra,
         "computed_book": book,
-        "can_enter": False,
-        "live": _live_snapshot() if _INCLUDE_LIVE else None,
+        "can_enter": bool((live or {}).get("can_enter")) if live else False,
+        "live": live,
     }
 
 
@@ -110,7 +111,7 @@ def _live_snapshot() -> dict[str, Any]:
 
 
 def start_h8b_live() -> dict[str, Any]:
-    """Arm H8b live watch. create_order still gated (defer_until_topup / dry-run)."""
+    """Arm H8b live watch. create_order still gated (equity floor / per-signal / dry-run)."""
     return _live_session().start()
 
 
@@ -260,13 +261,13 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 
   <div class="card" id="liveCard">
     <h2>H8b live (ccxt.mexc) · HARD CAPS</h2>
-    <div class="hint" id="liveCaps">signal_15m_maker · 2% · lev≤3× isolated · daily −3% · max 1/UTC day · equity floor $1000 · no 1-contract smoke</div>
-    <div class="hint" id="liveStatus" style="margin-top:8px">ARM/WATCH OK. Live entries deferred until equity ≥ $1000 after top-up.</div>
+    <div class="hint" id="liveCaps">signal_15m_maker · 2% · lev≤3× isolated · daily −3% · max 1/UTC day · equity floor $1000 (deposit cleared) · no 1-contract smoke</div>
+    <div class="hint" id="liveStatus" style="margin-top:8px">ARM/WATCH OK. Live entries unlock when fetch_balance equity ≥ $1000.</div>
     <div class="gate" id="liveGate">
-      <div><span class="no" id="canEnter">can_enter = false</span> · <span class="no">BLOCKED</span></div>
-      <div id="gateReason">reason = defer_until_topup</div>
-      <div id="gateNeed">margin_need ≈ $127 (full 2% @ ≥0.4% / 3×)</div>
-      <div id="gateAvail">avail ≈ $76 · equity ≈ $76 · floor = $1,000</div>
+      <div><span class="no" id="canEnter">can_enter = …</span></div>
+      <div id="gateReason">reason = waiting for live equity</div>
+      <div id="gateNeed">margin_need = full 2% @ ≥0.4% / 3× (per setup)</div>
+      <div id="gateAvail">avail / equity from fetch_balance · floor = $1,000</div>
       <div id="gateSmoke">1ctr ~$7.7 venue-ok · Trader forbids smoke / margin-cap</div>
     </div>
     <div class="row">
@@ -422,37 +423,40 @@ async function exitOne(sym){
 }
 function renderLive(d){
   const live=d.live||{};
-  const book=d.computed_book||live.computed_book||{};
+  const book=live.computed_book||{};
   const ready=live.entry_readiness||{};
   const el=document.getElementById('liveStatus');
   const msg=document.getElementById('liveMsg');
   const acct=live.account||{};
-  const liveEq=acct.equity;
-  const liveAv=acct.available_margin;
+  const liveEq=acct.equity!=null?acct.equity:book.equity;
+  const liveAv=acct.available_margin!=null?acct.available_margin:book.avail;
   if(el){
     el.textContent = 'ARM/WATCH OK · live equity '+(liveEq==null?'n/a (watch)':('$'+money(liveEq)))+
       ' · avail '+(liveAv==null?'n/a':('$'+money(liveAv)))+
       ' · create_order '+(live.create_order_enabled?'ON':'OFF')+
       ' · '+(live.running?'running':'stopped');
   }
-  // Until live equity ≥ $1000, pin the computed ~$76 / ~$127 BLOCKED flag.
-  const pastFloor = liveEq!=null && Number(liveEq) >= 1000;
-  const can = pastFloor && !!(live.can_enter||ready.can_enter);
-  const need = pastFloor && ready.margin_need!=null ? ready.margin_need : (book.margin_need!=null?book.margin_need:126.67);
-  const avail = pastFloor && ready.avail!=null ? ready.avail : (book.avail!=null?book.avail:76);
-  const beq = pastFloor && liveEq!=null ? liveEq : (book.equity!=null?book.equity:76);
-  const reason = pastFloor ? (ready.reason||'approved') : (book.reason||'defer_until_topup');
+  const can = !!(ready.can_enter||live.can_enter);
+  const need = ready.margin_need!=null ? ready.margin_need : book.margin_need;
+  const avail = ready.avail!=null ? ready.avail : liveAv;
+  const beq = liveEq;
+  const skip = ready.pending_skip || book.pending_skip;
+  const reason = ready.reason || book.reason || 'watch_only_no_balance';
   document.getElementById('canEnter').className = can?'yes':'no';
   document.getElementById('canEnter').textContent = 'can_enter = '+(can?'true':'false')+(can?'':' · BLOCKED');
-  document.getElementById('gateReason').textContent = 'reason = '+reason;
-  document.getElementById('gateNeed').textContent = 'margin_need ≈ $'+money(need)+' (full 2% @ ≥0.4% / 3×)';
-  document.getElementById('gateAvail').textContent = 'avail ≈ $'+money(avail)+' · equity ≈ $'+money(beq)+' · floor = $1,000';
+  document.getElementById('gateReason').textContent = 'reason = '+reason+(skip?(' · pending_skip = '+skip):'');
+  document.getElementById('gateNeed').textContent = 'margin_need ≈ '+(need==null?'n/a (no pending setup)':('$'+money(need)))+' (this setup 2% / actual stop / 3×)';
+  document.getElementById('gateAvail').textContent = 'avail = '+(avail==null?'n/a':('$'+money(avail)))+' · equity = '+(beq==null?'n/a':('$'+money(beq)))+' · floor = $1,000';
   const smoke=document.getElementById('gateSmoke');
   if(smoke){
     smoke.textContent = '1ctr ~$'+(book.min_1ctr_notional||7.7)+' venue-ok · Trader forbids smoke / margin-cap';
   }
   if(msg){
-    msg.textContent = book.note||'Entries gated until equity ≥ $1000. No smoke 1-contract.';
+    msg.textContent = can
+      ? 'Account unlocked (equity ≥ $1000). H8b 2% / lev≤3× / ccxt only. Tight 0.4% setups skip that signal only.'
+      : (ready.reason==='watch_only_no_balance'
+          ? 'Watch/arm — no live balance in this process. Mac runner sizes off fetch_balance.'
+          : (book.note||'Live entries need fetch_balance equity ≥ $1000.'));
   }
 }
 const _renderPaper = render;

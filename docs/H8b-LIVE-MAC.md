@@ -54,9 +54,10 @@ perp-bot live start --live-orders --with-dashboard
 - Phone (same Wi‑Fi): the start script prints `http://<mac-lan-ip>:8787/` — bookmark that. Allow Python incoming TCP 8787 in the Mac firewall if the phone cannot connect.
 - Optional: set `DASHBOARD_TOKEN=...` in `.env` and open `http://<ip>:8787/?token=...` so flatten is not open on the LAN.
 - **Arm H8b live watch** starts the loop if it is not already running.
-- Live card shows `can_enter=false` / `defer_until_topup` / `margin_need≈127` / `avail≈76` until equity ≥ **$1000**.
-- After the ~+$1000 top-up **hits the MEXC balance**, the next signal can place a fib618 maker limit if 2% margin still fits at ≤3×.
-- Do **not** pass `--allow-smoke-1-contract` unless you explicitly ask for a 1-contract smoke.
+- Deposit cleared (reported **$1076.30** equity / avail, flat). Live entries unlock when `fetch_balance` equity ≥ **$1000**.
+- Dashboard `can_enter` can be **true** on the Mac runner after you pull/restart (cloud has no keys — stays watch).
+- Tight 0.4% stops can still skip **that one setup** (`setup_margin_skip`) if 2% margin does not fit at 3×. That is not a global `defer_until_topup`. No smoke / no margin-cap.
+- Do **not** pass `--allow-smoke-1-contract` unless you explicitly ask.
 
 Watch-only (no keys / no orders):
 
@@ -75,11 +76,22 @@ perp-bot live flatten        # cancel + reduce-only close; halt
 
 Same buttons exist on the dashboard live card. **Transfer / withdraw stays disabled.**
 
-## After top-up
+## Deposit cleared — pull / restart on the Mac
 
-1. `perp-bot live status` — equity must show **≥ $1000**. Do not assume $1076.
-2. Dashboard `can_enter` flips only after that floor **and** the per-trade 2% margin fits.
-3. Tight 0.4% stops can still defer (2% @ 0.4% / 3× needs more isolated margin than equity). Wider H8b fib stops are the ones that can fill.
+Reported MEXC: **equity=$1076.30 avail=$1076.30 flat**. Size off `fetch_balance` (do not hard-code).
+
+```bash
+cd crypto-perp-bot
+git fetch origin && git checkout cursor/h8b-live-ccxt-5fb0 && git pull
+source .venv/bin/activate
+pip install -e .
+# stop the old runner (Ctrl+C), then:
+caffeinate -dims ./scripts/run_h8b_live.sh
+# confirm:
+perp-bot live status
+```
+
+`can_enter` should be **true** when the Mac process sees equity ≥ $1000. `computed_book` must show that live equity (not $76). A tight 0.4% pending setup may print `pending_skip=setup_margin_skip` — the account stays unlocked. Cloud agents never place live orders (no secrets).
 
 ## Sleep / reboot
 

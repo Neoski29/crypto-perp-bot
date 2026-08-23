@@ -397,7 +397,7 @@ def dashboard_cmd(host: str, port: int, no_browser: bool, lan: bool, live_mode: 
     if live_mode:
         console.print(
             "[bold]H8b dashboard[/bold] — paper + live watch. "
-            "create_order gated (equity floor $1000 / defer_until_topup)."
+            "create_order gated (equity floor $1000; per-signal margin/stop skip)."
         )
     else:
         os.environ["EXECUTION_MODE"] = "paper"
@@ -521,8 +521,8 @@ def live_start_cmd(
 @live_grp.command("status")
 @click.option("--json-out", "as_json", is_flag=True)
 def live_status_cmd(as_json: bool) -> None:
-    """Live caps + last gate (defer_until_topup) + account. No orders."""
-    session = _live_session(dry_run=True)
+    """Live caps + last gate + account. No orders."""
+    session = _live_session()
     extra = session.snapshot_extra()
     try:
         session._refresh_account()
@@ -542,17 +542,21 @@ def live_status_cmd(as_json: bool) -> None:
     console.print(f"  available mm   : {av if av is not None else 'n/a'}")
     book = extra.get("computed_book") or {}
     ready = extra.get("entry_readiness") or {}
+    need = ready.get("margin_need")
+    need_s = "n/a (no pending setup)" if need is None else f"{need}"
+    skip = ready.get("pending_skip")
+    skip_s = f"  pending_skip={skip}" if skip else ""
     console.print(
         f"  computed book  : can_enter={book.get('can_enter', False)}  "
         f"reason={book.get('reason')}  "
-        f"margin_need≈{book.get('margin_need_rounded', book.get('margin_need'))}  "
+        f"equity={book.get('equity')}  "
         f"avail≈{book.get('avail')}  status={book.get('status')}  "
         f"1ctr~${book.get('min_1ctr_notional')} (smoke forbidden)"
     )
     console.print(
         f"  live gate      : can_enter={ready.get('can_enter', False)}  "
-        f"reason={ready.get('reason', '-')}  "
-        f"margin_need≈{ready.get('margin_need')}  avail={ready.get('avail')}  "
+        f"reason={ready.get('reason', '-')}{skip_s}  "
+        f"margin_need≈{need_s}  avail={ready.get('avail')}  "
         f"floor=${ready.get('equity_floor')}"
     )
     console.print(f"  last action    : {extra.get('last_action') or '-'}")

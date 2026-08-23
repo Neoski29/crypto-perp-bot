@@ -95,9 +95,13 @@ def test_watch_arm_no_create_order_at_76():
         assert snap["can_enter"] is False
         ready = snap["entry_readiness"]
         assert ready["reason"] == "defer_until_topup"
-        assert abs(float(ready["margin_need"]) - 126.67) < 0.1
         assert ready["avail"] == 76.0
+        assert ready["equity"] == 76.0
         assert ready["equity_floor"] == 1000.0
+        book = snap["computed_book"]
+        assert book["equity"] == 76.0
+        assert book["label"] == "live_fetch_balance"
+        assert book["can_enter"] is False
 
 
 def test_live_flag_still_defers_at_76_no_downsize():
@@ -163,6 +167,53 @@ def test_places_full_2pct_after_balance_clears_gate():
         out2 = sess._maybe_place_from_pending()
         assert out2["status"] == "max_1_per_utc_day"
         assert len(ex.created) == 1
+
+
+def test_snapshot_can_enter_true_at_cleared_deposit():
+    with tempfile.TemporaryDirectory() as td:
+        ex = FakeExchange()
+        sess = _session(td, ex, live=True)
+        sess.live_equity = 1076.30
+        sess.available_margin = 1076.30
+        snap = sess.snapshot_extra()
+        assert snap["can_enter"] is True
+        assert snap["account_unlocked"] is True
+        ready = snap["entry_readiness"]
+        assert ready["can_enter"] is True
+        assert ready["reason"] == "approved"
+        assert ready["equity"] == 1076.30
+        book = snap["computed_book"]
+        assert book["equity"] == 1076.30
+        assert book["avail"] == 1076.30
+        assert book["can_enter"] is True
+        assert book["status"] == "OPEN"
+        assert book["label"] == "live_fetch_balance"
+
+
+def test_tight_04pct_pending_skips_signal_not_global_defer():
+    with tempfile.TemporaryDirectory() as td:
+        ex = FakeExchange()
+        sess = _session(td, ex, live=True)
+        sess.strategy._pending["BTCUSDT"] = {
+            "side": Side.LONG,
+            "fib618": 100_000.0,
+            "fib786": 99_600.0,
+            "stop_distance": 400.0,
+            "take_profit": 101_000.0,
+            "signal_ts": BASE,
+            "day": BASE.date(),
+            "expected_edge_bps": 100.0,
+        }
+        sess.live_equity = 1076.30
+        sess.available_margin = 1076.30
+        out = sess._maybe_place_from_pending()
+        assert out["placed"] is False
+        assert out["status"] == "setup_margin_skip"
+        assert ex.created == []
+        snap = sess.snapshot_extra()
+        assert snap["can_enter"] is True
+        assert snap["entry_readiness"]["pending_skip"] == "setup_margin_skip"
+        assert snap["entry_readiness"]["reason"] == "approved"
 
 
 def test_pause_and_flatten_kill_switches():

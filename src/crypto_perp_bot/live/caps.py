@@ -1,11 +1,14 @@
 """HARD CAPS for H8b live. Never downsize to a margin-cap / 1-contract toy size.
 
-Trader lock (2026-08-23):
-- Size the paper model only: 2% equity at the actual stop (≥0.4%), lev ≤3× isolated.
-- If that required margin does not fit available USDT → skip, status=defer_until_topup.
-- Do NOT place ~$76 entries sized as margin-cap (~1.2% equity). That is not the paper model.
+Trader lock (2026-08-23, gate fix):
+- Account gate: fetch_balance equity ≥ $1000 → can_enter=true.
+- Per-signal only: notional = risk$ / actual_stop_pct (+ RT fees); margin = notional/lev≤3.
+  If that setup's margin > avail OR stop < 0.4% → skip THAT signal (setup_margin_skip /
+  stop_too_tight). Never a global defer_until_topup after the equity floor.
+- Do NOT use (2% / min_stop_0.4%) / 3× = 1.667× equity as a capital floor — that is
+  always > avail at lev≤3× and makes live entries impossible forever.
+- Size off live fetch_balance. computed_book uses that equity, never a hardcoded $76.
 - 1-contract smoke is OFF unless Pedro passes --allow-smoke-1-contract.
-- Size off live fetch_balance. Do not assume a +$1000 top-up until the balance shows it.
 """
 
 from __future__ import annotations
@@ -39,30 +42,73 @@ LIVE_WITHDRAW = False
 LIVE_MAKER_FEE = 0.0006
 LIVE_TAKER_FEE = 0.0008
 
-# Elon/Trader: defer live create_order until fetch_balance equity is ~$1000
-# (do not assume the top-up until the balance shows it). Watch/arm stays OK.
+# Elon/Trader: defer live create_order until fetch_balance equity is ~$1000.
+# Watch/arm stays OK below the floor. After the floor, do not re-block on 0.4%.
 LIVE_MIN_EQUITY_TO_ENTER = 1000.0
 
-# Computed flag at ~$76: full 2% @ 0.4% / 3× needs ~$127 margin (no-fee).
+# Historical ~$76 book: (76 × 2%) / 0.4% / 3× ≈ $126.67. NOT a live gate.
 REF_BOOK_EQUITY = 76.0
 LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER = (
     REF_BOOK_EQUITY * LIVE_RISK_PCT / LIVE_MIN_STOP_PCT
-) / LIVE_MAX_LEVERAGE  # ≈ 126.67 USDT
+) / LIVE_MAX_LEVERAGE  # ≈ 126.67 USDT — reference only
 # MEXC min 1 contract is ~$7.7 notional — allowed by venue, forbidden by Trader.
 MIN_1_CONTRACT_NOTIONAL_USD = 7.7
 
 
-def computed_book_flag() -> dict[str, Any]:
-    """Always-on PR/dashboard flag for the current ~$76 book. BLOCKED."""
-    need = (REF_BOOK_EQUITY * LIVE_RISK_PCT / LIVE_MIN_STOP_PCT) / LIVE_MAX_LEVERAGE
+def computed_book_flag(
+    equity: Optional[float] = None,
+    available_margin: Optional[float] = None,
+    *,
+    entry: Optional[float] = None,
+    stop: Optional[float] = None,
+    halted: bool = False,
+    entries_today: int = 0,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Live book flag from fetch_balance. Never hardcodes $76."""
+    ready = entry_readiness(
+        equity=equity,
+        available_margin=available_margin,
+        entry=entry,
+        stop=stop,
+        halted=halted,
+        entries_today=entries_today,
+        dry_run=dry_run,
+    )
+    eq = ready.get("equity")
+    need = ready.get("margin_need")
+    if ready.get("can_enter"):
+        status = "OPEN"
+    elif ready.get("reason") == "watch_only_no_balance":
+        status = "WATCH"
+    else:
+        status = "BLOCKED"
+    if eq is None:
+        note = (
+            "No live fetch_balance in this process — watch/arm only. "
+            f"can_enter uses live equity ≥ ${LIVE_MIN_EQUITY_TO_ENTER:.0f}. "
+            f"Min 1ctr ~${MIN_1_CONTRACT_NOTIONAL_USD} venue-ok; Trader forbids smoke/margin-cap."
+        )
+    elif ready.get("can_enter"):
+        note = (
+            f"LIVE fetch_balance equity=${float(eq):.2f} ≥ ${LIVE_MIN_EQUITY_TO_ENTER:.0f} "
+            "→ can_enter=true. Per-signal: skip if that setup's 2% margin > avail or stop < 0.4%. "
+            "Do not use min-stop@0.4% as a global defer."
+        )
+    else:
+        note = (
+            f"LIVE fetch_balance equity=${float(eq):.2f} — {ready.get('reason')}. "
+            f"Equity floor ${LIVE_MIN_EQUITY_TO_ENTER:.0f}. "
+            f"Min 1ctr ~${MIN_1_CONTRACT_NOTIONAL_USD} venue-ok; Trader forbids smoke/margin-cap."
+        )
     return {
-        "can_enter": False,
-        "reason": "defer_until_topup",
-        "status": "BLOCKED",
-        "equity": REF_BOOK_EQUITY,
-        "avail": REF_BOOK_EQUITY,
+        "can_enter": bool(ready.get("can_enter")),
+        "reason": ready.get("reason"),
+        "status": status,
+        "equity": eq,
+        "avail": ready.get("avail"),
         "margin_need": need,
-        "margin_need_rounded": round(need, 0),
+        "margin_need_rounded": None if need is None else round(float(need), 0),
         "min_stop_pct": LIVE_MIN_STOP_PCT,
         "max_leverage": LIVE_MAX_LEVERAGE,
         "risk_pct": LIVE_RISK_PCT,
@@ -70,46 +116,12 @@ def computed_book_flag() -> dict[str, Any]:
         "smoke_1_contract": False,
         "margin_cap": False,
         "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
-        "note": (
-            f"At equity~${REF_BOOK_EQUITY:.0f}, full 2% @ stop≥0.4% lev≤3× "
-            f"needs margin~${need:.0f} → BLOCKED. "
-            f"Min 1ctr notional ~${MIN_1_CONTRACT_NOTIONAL_USD} OK on venue but "
-            "Trader forbids smoke/margin-cap. "
-            f"Entries gated until equity ≥ ${LIVE_MIN_EQUITY_TO_ENTER:.0f}."
-        ),
+        "account_unlocked": bool(ready.get("account_unlocked")),
+        "pending_skip": ready.get("pending_skip"),
+        "label": "live_fetch_balance",
+        "note": note,
+        "dry_run": dry_run,
     }
-
-
-LIVE_CAPS: dict[str, Any] = {
-    "client": LIVE_CLIENT,
-    "market_type": LIVE_MARKET_TYPE,
-    "strategy": LIVE_STRATEGY_ID,
-    "signal": LIVE_SIGNAL,
-    "symbol": LIVE_SYMBOL,
-    "risk_pct": LIVE_RISK_PCT,
-    "max_leverage": LIVE_MAX_LEVERAGE,
-    "margin_mode": LIVE_MARGIN_MODE,
-    "daily_kill_pct": LIVE_DAILY_KILL_PCT,
-    "max_entries_per_utc_day": LIVE_MAX_ENTRIES_PER_UTC_DAY,
-    "min_stop_pct": LIVE_MIN_STOP_PCT,
-    "tp_r": LIVE_TP_R,
-    "be_r": LIVE_BE_R,
-    "time_stop_minutes": LIVE_TIME_STOP_MINUTES,
-    "max_spread_bps": LIVE_MAX_SPREAD_BPS,
-    "hybrid_add": LIVE_HYBRID_ADD,
-    "withdraw": LIVE_WITHDRAW,
-    "maker_fee": LIVE_MAKER_FEE,
-    "taker_fee": LIVE_TAKER_FEE,
-    "maker_fee_verified": False,
-    "taker_fee_verified": True,
-    "min_equity_to_enter": LIVE_MIN_EQUITY_TO_ENTER,
-    "min_available_margin_to_enter": LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER,
-    "size_model": "full_2pct_only",
-    "margin_cap_downsize": False,
-    "smoke_1_contract": False,
-    "assume_topup_usdt": None,
-    "computed_book": computed_book_flag(),
-}
 
 
 def stop_frac(entry: float, stop: float) -> float:
@@ -167,7 +179,7 @@ def required_margin_for_2pct(
 
 
 def min_stop_margin_no_fee(equity: float) -> float:
-    """Trader $127 figure: (E × 2%) / 0.4% / 3×. Fees omitted, matches the ~$76 call."""
+    """Historical 0.4% worst-case: (E × 2%) / 0.4% / 3× = 1.667×E. NOT a live gate."""
     if equity <= 0:
         return float("inf")
     return (float(equity) * LIVE_RISK_PCT / LIVE_MIN_STOP_PCT) / LIVE_MAX_LEVERAGE
@@ -222,16 +234,16 @@ def evaluate_live_entry(
     maker_fee: float = LIVE_MAKER_FEE,
     taker_fee: float = LIVE_TAKER_FEE,
 ) -> EntryGateDecision:
-    """Approve only a full 2% paper-model size. Else skip / defer_until_topup."""
+    """Approve only a full 2% paper-model size. Per-signal skip after the $1000 floor."""
     lev = min(float(leverage), LIVE_MAX_LEVERAGE)
     sf = stop_frac(entry, stop)
-    base = {
+    base: dict[str, Any] = {
         "client": LIVE_CLIENT,
         "signal": LIVE_SIGNAL,
         "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
-        "min_available_floor": LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER,
         "topup_assumed": False,
         "can_enter": False,
+        "account_unlocked": False,
     }
 
     if halted:
@@ -274,6 +286,14 @@ def evaluate_live_entry(
             stop_pct=sf,
             details=base,
         )
+    unlocked = eq + 1e-9 >= LIVE_MIN_EQUITY_TO_ENTER
+    base = {
+        **base,
+        "can_enter": unlocked,
+        "account_unlocked": unlocked,
+        "avail": avail,
+        "equity": eq,
+    }
     if entry <= 0 or stop <= 0:
         return EntryGateDecision(
             False, "invalid_prices", "invalid entry/stop", equity=eq, available_margin=avail
@@ -282,7 +302,7 @@ def evaluate_live_entry(
         return EntryGateDecision(
             False,
             "stop_too_tight",
-            f"stop {sf:.4%} < min {LIVE_MIN_STOP_PCT:.2%}",
+            f"stop {sf:.4%} < min {LIVE_MIN_STOP_PCT:.2%} — skip this signal",
             equity=eq,
             available_margin=avail,
             leverage=lev,
@@ -296,24 +316,17 @@ def evaluate_live_entry(
     req_m = required_margin_for_2pct(
         eq, entry, stop, leverage=lev, maker_fee=maker_fee, taker_fee=taker_fee
     )
-    tight_margin = min_stop_margin_no_fee(eq)
-    base = {
-        **base,
-        "margin_need": tight_margin,
-        "avail": avail,
-        "equity": eq,
-    }
+    base = {**base, "margin_need": req_m, "avail": avail, "equity": eq}
 
-    # Elon/Trader: no live entries until equity clears ~$1000 (top-up on balance).
-    if eq + 1e-9 < LIVE_MIN_EQUITY_TO_ENTER:
+    # Global defer is the $1000 equity floor only. Never 0.4% worst-case × equity.
+    if not unlocked:
         return EntryGateDecision(
             False,
             "defer_until_topup",
             (
                 f"equity {eq:.2f} < {LIVE_MIN_EQUITY_TO_ENTER:.0f} USDT floor "
                 f"— defer live create_order until top-up shows ~$1000. "
-                f"Watch/arm OK. margin_need≈{tight_margin:.0f} avail={avail:.2f} "
-                f"(full 2% @ 0.4% / 3×)."
+                f"Watch/arm OK. avail={avail:.2f}."
             ),
             notional_usd=notional,
             required_margin=req_m,
@@ -321,35 +334,17 @@ def evaluate_live_entry(
             equity=eq,
             leverage=lev,
             stop_pct=sf,
-            details={**base, "min_stop_margin_no_fee": tight_margin},
-        )
-
-    # Small-account margin floor (~$127 on the $76 book) — keep as a backstop.
-    if avail + 1e-9 < LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER:
-        return EntryGateDecision(
-            False,
-            "defer_until_topup",
-            (
-                f"available {avail:.2f} < {LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER:.2f} "
-                "USDT floor (full 2% @ 0.4% / 3× on the ~$76 book). "
-                "Watch OK; do not margin-cap size."
-            ),
-            notional_usd=notional,
-            required_margin=req_m,
-            available_margin=avail,
-            equity=eq,
-            leverage=lev,
-            stop_pct=sf,
-            details={**base, "min_stop_margin_no_fee": tight_margin},
+            details=base,
         )
 
     if req_m > avail + 1e-9:
         return EntryGateDecision(
             False,
-            "defer_until_topup",
+            "setup_margin_skip",
             (
                 f"required_margin_for_2pct {req_m:.2f} > available {avail:.2f} "
-                "— skip live create_order (no margin-cap / no 1.2% undersize)"
+                "— skip this signal (no margin-cap / no 1.2% undersize). "
+                "Account stays unlocked; next wider setup may enter."
             ),
             notional_usd=notional,
             required_margin=req_m,
@@ -357,7 +352,7 @@ def evaluate_live_entry(
             equity=eq,
             leverage=lev,
             stop_pct=sf,
-            details={**base, "min_stop_margin_no_fee": tight_margin},
+            details=base,
         )
 
     if min_notional_usd > 0 and notional + 1e-9 < min_notional_usd:
@@ -378,8 +373,8 @@ def evaluate_live_entry(
             if min_contract_margin > avail + 1e-9:
                 return EntryGateDecision(
                     False,
-                    "defer_until_topup",
-                    "exchange min contract margin > available — skip, do not force",
+                    "setup_margin_skip",
+                    "exchange min contract margin > available — skip this signal, do not force",
                     notional_usd=notional,
                     required_margin=req_m,
                     available_margin=avail,
@@ -424,7 +419,7 @@ def evaluate_live_entry(
         equity=eq,
         leverage=lev,
         stop_pct=sf,
-        details={**base, "can_enter": True, "margin_need": req_m, "avail": avail},
+        details=base,
     )
 
 
@@ -436,27 +431,36 @@ def entry_readiness(
     stop: Optional[float] = None,
     halted: bool = False,
     entries_today: int = 0,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Dashboard / PR flag. At ~$76: can_enter=false, margin_need≈127, avail≈76."""
+    """Account-level live flag. Per-signal margin/stop never flips this after the floor.
+
+    can_enter=true when fetch_balance equity ≥ $1000 (deposit cleared ~$1076.30),
+    unless halted or max 1/UTC day. A pending setup that does not fit is
+    pending_skip=setup_margin_skip / stop_too_tight — not defer_until_topup.
+    """
     avail = None if available_margin is None else float(available_margin)
     eq = None if equity is None else float(equity)
-    need_min = min_stop_margin_no_fee(eq) if eq and eq > 0 else None
-    need = need_min
-    if eq and entry and stop and float(entry) > 0:
-        need = required_margin_for_2pct(eq, float(entry), float(stop))
+    setup_need = None
+    setup_stop = None
+    if eq and entry and stop and float(entry) > 0 and float(stop) > 0:
+        setup_stop = stop_frac(float(entry), float(stop))
+        setup_need = required_margin_for_2pct(eq, float(entry), float(stop))
     row: dict[str, Any] = {
         "can_enter": False,
-        "reason": "defer_until_topup",
-        "margin_need": need,
-        "margin_need_at_min_stop": need_min,
+        "reason": "watch_only_no_balance",
+        "margin_need": setup_need,
         "avail": avail,
         "equity": eq,
         "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
+        "account_unlocked": False,
+        "pending_skip": None,
         "min_stop_pct": LIVE_MIN_STOP_PCT,
         "max_leverage": LIVE_MAX_LEVERAGE,
         "risk_pct": LIVE_RISK_PCT,
         "smoke_1_contract": False,
         "topup_assumed": False,
+        "dry_run": dry_run,
     }
     if halted:
         row["reason"] = "halted"
@@ -469,14 +473,44 @@ def entry_readiness(
         return row
     if eq + 1e-9 < LIVE_MIN_EQUITY_TO_ENTER:
         row["reason"] = "defer_until_topup"
-        row["margin_need"] = need_min  # ~$127 at ~$76 (2% @ 0.4% / 3×)
         return row
-    if need is not None and need > avail + 1e-9:
-        row["reason"] = "defer_until_topup"
-        return row
-    if avail + 1e-9 < LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER:
-        row["reason"] = "defer_until_topup"
-        return row
+    row["account_unlocked"] = True
     row["can_enter"] = True
     row["reason"] = "approved"
+    if setup_stop is not None and setup_stop < LIVE_MIN_STOP_PCT - 1e-12:
+        row["pending_skip"] = "stop_too_tight"
+    elif setup_need is not None and avail is not None and setup_need > avail + 1e-9:
+        row["pending_skip"] = "setup_margin_skip"
     return row
+
+
+LIVE_CAPS: dict[str, Any] = {
+    "client": LIVE_CLIENT,
+    "market_type": LIVE_MARKET_TYPE,
+    "strategy": LIVE_STRATEGY_ID,
+    "signal": LIVE_SIGNAL,
+    "symbol": LIVE_SYMBOL,
+    "risk_pct": LIVE_RISK_PCT,
+    "max_leverage": LIVE_MAX_LEVERAGE,
+    "margin_mode": LIVE_MARGIN_MODE,
+    "daily_kill_pct": LIVE_DAILY_KILL_PCT,
+    "max_entries_per_utc_day": LIVE_MAX_ENTRIES_PER_UTC_DAY,
+    "min_stop_pct": LIVE_MIN_STOP_PCT,
+    "tp_r": LIVE_TP_R,
+    "be_r": LIVE_BE_R,
+    "time_stop_minutes": LIVE_TIME_STOP_MINUTES,
+    "max_spread_bps": LIVE_MAX_SPREAD_BPS,
+    "hybrid_add": LIVE_HYBRID_ADD,
+    "withdraw": LIVE_WITHDRAW,
+    "maker_fee": LIVE_MAKER_FEE,
+    "taker_fee": LIVE_TAKER_FEE,
+    "maker_fee_verified": False,
+    "taker_fee_verified": True,
+    "min_equity_to_enter": LIVE_MIN_EQUITY_TO_ENTER,
+    "min_available_margin_to_enter": None,  # removed: 0.4% worst-case is not a capital floor
+    "size_model": "full_2pct_only",
+    "margin_cap_downsize": False,
+    "smoke_1_contract": False,
+    "assume_topup_usdt": None,
+    "computed_book": computed_book_flag(),
+}

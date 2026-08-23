@@ -3,7 +3,9 @@
 Always-on **H8b `signal_15m_maker`** on **BTCUSDT** via **`ccxt.mexc` USDT-M swap only**.
 No native HMAC client. **Withdraw never.** No other strategies.
 
-Elon/Trader confirm (2026-08-23): **ARM/WATCH OK**. **DEFER live entries** until `fetch_balance` equity is **~$1000** after top-up. Gate: full **2%** @ stop **≥0.4%** · lev **≤3×**. Do **not** size as margin-cap (~1.2% equity). Do **not** assume the top-up until the balance shows it. No 1-contract smoke unless Pedro asks.
+Deposit cleared (2026-08-23): MEXC reported **equity=$1076.30 / avail=$1076.30 / flat**.
+**Live entries UNLOCKED** when `fetch_balance` equity ≥ **$1000**. Size off the live balance (do not hard-code $1076.30).
+Still: `ccxt.mexc` only · H8b `signal_15m_maker` · **2%** · lev **≤3×** · fees 6/8 · daily **−3%** · max **1/UTC day**. No smoke / no margin-cap unless Pedro asks. Cloud has no keys.
 
 ## Locked identity
 
@@ -30,14 +32,13 @@ notional = (equity × 2%) / (stop_frac + maker_fee + taker_fee)
 margin   = notional / min(leverage, 3)
 ```
 
+- If live equity ≥ **$1000** → account unlocked; `can_enter=true` (deposit cleared at $1076.30).
 - If live equity &lt; **$1000** → **skip**, `status=defer_until_topup` (watch/arm still OK).
-- If `required_margin_for_2pct > available` → **skip**, `status=defer_until_topup`.
-- Dashboard flag at ~$76: `can_enter=false` · `reason=defer_until_topup` · `margin_need≈127` · `avail≈76`.
-- **Never** downsize to “use the $76 as 3× margin” (~1.2% equity risk). That is not the paper model.
-- Size off **live** `fetch_balance`. Do not hard-code $1076.
+- If a pending setup’s `required_margin_for_2pct > available` **or** stop &lt; 0.4% → skip **that signal** (`setup_margin_skip` / `stop_too_tight`). Do **not** flip the account to `defer_until_topup`.
+- **Never** use `(2% / min_stop_0.4%) / 3× = 1.667× equity` as a global margin floor — that is always &gt; avail at lev≤3× and blocks live forever.
+- `computed_book` uses **live** `fetch_balance` equity, never a hardcoded $76.
+- **Never** margin-cap / 1.2% undersize. Size off **live** `fetch_balance`.
 - Exchange min notional/margin: **skip** (do not force). 1-contract only with the explicit smoke flag, and only if that 1 contract is still ≤2% risk.
-
-A 0.4% stop at 2% risk needs ~1.67× equity as isolated margin at 3×, so **tight 0.4% setups stay deferred even after top-up**. Wider H8b stops can clear the per-trade gate once available ≥ the $126.67 floor.
 
 ## Kill switches
 

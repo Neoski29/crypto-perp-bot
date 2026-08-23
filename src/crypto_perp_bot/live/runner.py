@@ -211,8 +211,8 @@ class H8bLiveSession:
     def _start_note(self) -> str:
         if self.broker.can_place_live():
             return (
-                "H8b live armed — ccxt.mexc create_order still gated by "
-                "full 2% / defer_until_topup. Withdraw never."
+                "H8b live armed — create_order when equity ≥ $1000 and this "
+                "setup's 2% margin fits (tight stops skip that signal). Withdraw never."
             )
         return (
             "H8b live watch armed — signals + dashboard only. "
@@ -578,6 +578,7 @@ class H8bLiveSession:
             stop=pend0.get("stop"),
             halted=self.kill.halted,
             entries_today=int(self.live_entries_today),
+            dry_run=self.broker.dry_run,
         )
         acct = {
             "equity": self.live_equity,
@@ -613,10 +614,17 @@ class H8bLiveSession:
             "halt_reason": self.kill.halt_reason,
             "account": acct,
             "entry_readiness": ready,
-            "computed_book": computed_book_flag(),
-            "can_enter": False if self.live_equity is None or (
-                self.live_equity < LIVE_MIN_EQUITY_TO_ENTER
-            ) else bool(ready.get("can_enter")),
+            "computed_book": computed_book_flag(
+                equity=self.live_equity,
+                available_margin=self.available_margin,
+                entry=pend0.get("limit"),
+                stop=pend0.get("stop"),
+                halted=self.kill.halted,
+                entries_today=int(self.live_entries_today),
+                dry_run=self.broker.dry_run,
+            ),
+            "can_enter": bool(ready.get("can_enter")),
+            "account_unlocked": bool(ready.get("account_unlocked")),
             "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
             "caps": LIVE_CAPS,
             "fees": {
