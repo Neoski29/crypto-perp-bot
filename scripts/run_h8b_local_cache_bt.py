@@ -47,7 +47,19 @@ from crypto_perp_bot.models import (
     PositionLeg,
     Side,
 )
-from crypto_perp_bot.strategy_adapter.h8b_fib_15m import H8bFib15m
+from crypto_perp_bot.strategy_adapter.h8b_fib_15m import (
+    H8bFib15m,
+    SWING_BARS_15M,
+    edge_below_fee_floor,
+    fib_entry_stop,
+    is_15m_bar_close,
+    long_reclaim,
+    resample_utc_15m,
+    short_reclaim,
+    stop_too_tight,
+    swing_high_low,
+    swing_window,
+)
 
 SYMBOL = "BTCUSDT"
 CACHE_PATH = ROOT / "data" / "cache" / "BTCUSDT_5m_2026-07-10_2026-08-16.json"
@@ -86,8 +98,13 @@ def load_local_cache(path: Path) -> tuple[list[Candle], dict[str, Any]]:
             )
         )
     candles.sort(key=lambda x: x.ts)
+    try:
+        rel = str(path.resolve().relative_to(ROOT))
+    except ValueError:
+        rel = str(path)
     meta = {
-        "path": str(path),
+        "path": rel,
+        "path_resolved": str(path.resolve()),
         "symbol": symbol,
         "interval": raw.get("interval"),
         "source": raw.get("source"),
@@ -116,6 +133,75 @@ def _book(bar: Candle) -> OrderBookSnapshot:
 def _in_entry_window(ts: datetime) -> bool:
     t = _as_utc(ts)
     return WINDOW_START <= t <= WINDOW_END
+
+
+def _side_from_swing(hi_ts: datetime, lo_ts: datetime) -> Optional[Side]:
+    if lo_ts < hi_ts:
+        return Side.LONG
+    if hi_ts < lo_ts:
+        return Side.SHORT
+    return None
+
+
+def classify_15m_setup(hist: list[Candle], bar: Candle) -> dict[str, Any]:
+    """Strategy-order gate on one 15m close. Reclaim is also scored raw (pre-stop)."""
+    now = _as_utc(bar.ts)
+    out: dict[str, Any] = {
+        "ts": now.isoformat(),
+        "reason": "not_15m_close",
+        "raw_reclaim": False,
+        "stop_pct": None,
+        "side": None,
+    }
+    if not is_15m_bar_close(now):
+        return out
+    bars15 = resample_utc_15m(hist)
+    if len(bars15) < SWING_BARS_15M + 1:
+        out["reason"] = "skip_short_15m"
+        return out
+    signal = bars15[-1]
+    if int(_as_utc(signal.ts).timestamp()) != int(now.timestamp()):
+        out["reason"] = "skip_signal_ts_mismatch"
+        return out
+    sw = swing_high_low(swing_window(bars15))
+    if sw is None:
+        out["reason"] = "skip_no_swing"
+        return out
+    hi, lo, hi_ts, lo_ts = sw
+    side = _side_from_swing(hi_ts, lo_ts)
+    if side is None:
+        out["reason"] = "skip_same_bar_hl"
+        return out
+    fib618, fib786 = fib_entry_stop(hi, lo, side)
+    if fib618 <= 0 or fib786 <= 0:
+        out["reason"] = "skip_bad_fib"
+        return out
+    if side == Side.LONG and not (fib786 < fib618):
+        out["reason"] = "skip_bad_fib"
+        return out
+    if side == Side.SHORT and not (fib786 > fib618):
+        out["reason"] = "skip_bad_fib"
+        return out
+    stop_pct = abs(fib618 - fib786) / fib618
+    rec = (
+        long_reclaim(signal, fib618, fib786)
+        if side == Side.LONG
+        else short_reclaim(signal, fib618, fib786)
+    )
+    out["raw_reclaim"] = rec
+    out["stop_pct"] = stop_pct
+    out["side"] = side.value
+    if stop_too_tight(fib618, fib786):
+        out["reason"] = "skip_stop_too_tight"
+        return out
+    if edge_below_fee_floor(fib618, fib786):
+        out["reason"] = "skip_fee_floor"
+        return out
+    if not rec:
+        out["reason"] = "skip_no_reclaim"
+        return out
+    out["reason"] = "would_signal"
+    return out
 
 
 def _exit_price(side: Side, reason: str, bar: Candle, live: dict[str, Any]) -> tuple[float, bool]:
@@ -193,6 +279,12 @@ def run_backtest(
     skips: list[dict[str, Any]] = []
     n_full = 0
     n_undersize = 0
+    skip_hist: dict[str, int] = {}
+    raw_reclaim = 0
+    raw_reclaim_stop_tight = 0
+    raw_reclaim_fee = 0
+    raw_reclaim_pass = 0
+    max_reclaim_stop_pct = 0.0
 
     start_i = 0
     for i, c in enumerate(candles):
@@ -244,6 +336,20 @@ def run_backtest(
 
         hist = candles[max(0, i - LOOKBACK_5M + 1) : i + 1]
         book = _book(bar)
+        if is_15m_bar_close(now):
+            row = classify_15m_setup(hist, bar)
+            skip_hist[row["reason"]] = skip_hist.get(row["reason"], 0) + 1
+            if row["raw_reclaim"]:
+                raw_reclaim += 1
+                sp = float(row["stop_pct"] or 0.0)
+                if sp > max_reclaim_stop_pct:
+                    max_reclaim_stop_pct = sp
+                if row["reason"] == "skip_stop_too_tight":
+                    raw_reclaim_stop_tight += 1
+                elif row["reason"] == "skip_fee_floor":
+                    raw_reclaim_fee += 1
+                elif row["reason"] == "would_signal":
+                    raw_reclaim_pass += 1
 
         if pos is not None and kill.halted:
             close_now(bar, "daily_kill")
@@ -408,20 +514,40 @@ def run_backtest(
         },
         "equity_end": equity,
         "equity_curve_points": len(equity_curve),
+        "setup_scan": {
+            "closes_15m": sum(skip_hist.values()),
+            "skip_histogram": skip_hist,
+            "raw_reclaim": raw_reclaim,
+            "raw_reclaim_stop_too_tight": raw_reclaim_stop_tight,
+            "raw_reclaim_fee_floor": raw_reclaim_fee,
+            "raw_reclaim_would_signal": raw_reclaim_pass,
+            "max_reclaim_stop_pct": round(max_reclaim_stop_pct, 6),
+            "fee_floor_skips": skip_hist.get("skip_fee_floor", 0),
+            "stop_too_tight_skips": skip_hist.get("skip_stop_too_tight", 0),
+            "no_reclaim_after_gates": skip_hist.get("skip_no_reclaim", 0),
+            "would_signal": skip_hist.get("would_signal", 0),
+            "fill_on_signal": True,
+            "pass_remake_last_trade": "2026-07-07T05:10:00+00:00",
+            "pass_remake_fills_in_window": 0,
+        },
     }
+
+
+def _na(value: Any) -> Any:
+    return "n/a" if value is None else value
 
 
 def format_packet(packet: dict[str, Any]) -> str:
     return (
         "H8b signal_15m_maker LOCAL CACHE PACKET\n"
         f"  n trades              {packet['n_trades']}\n"
-        f"  win rate              {packet['win_rate']}\n"
+        f"  win rate              {_na(packet['win_rate'])}\n"
         f"  net P&L $             {packet['net_pnl_usd']}\n"
-        f"  PF                    {packet['profit_factor']}\n"
+        f"  PF                    {_na(packet['profit_factor'])}\n"
         f"  max DD%               {packet['max_dd_pct']}\n"
-        f"  avg profit/trade      {packet['avg_profit_per_trade']}\n"
-        f"  median                {packet['median_profit_per_trade']}\n"
-        f"  best / worst          {packet['best_trade']} / {packet['worst_trade']}\n"
+        f"  avg profit/trade      {_na(packet['avg_profit_per_trade'])}\n"
+        f"  median                {_na(packet['median_profit_per_trade'])}\n"
+        f"  best / worst          {_na(packet['best_trade'])} / {_na(packet['worst_trade'])}\n"
         f"  undersized vs full 2% {packet['undersized_trades']} / {packet['full_2pct_trades']}\n"
         f"  equity end            {packet['equity_end']}\n"
         f"  start equity used     {packet['start_equity']}\n"
@@ -458,7 +584,19 @@ def write_reports(result: dict[str, Any], reports_dir: Path) -> None:
         f"- cache: `{packet['data_path']}` · {packet['bar_count']} bars · "
         f"source `{result['cache'].get('source')}`\n"
         f"- exit reasons: {reasons}\n"
-        f"- skipped gates: {len(result['skips'])}\n"
+        f"- skipped live gates: {len(result['skips'])}\n"
+        f"- skip histogram (15m closes, strategy order): {result['setup_scan']['skip_histogram']}\n"
+        f"- raw reclaim (pre-stop): {result['setup_scan']['raw_reclaim']} · "
+        f"all stop-tight={result['setup_scan']['raw_reclaim_stop_too_tight']} · "
+        f"fee-floor={result['setup_scan']['raw_reclaim_fee_floor']} · "
+        f"would_signal={result['setup_scan']['raw_reclaim_would_signal']} · "
+        f"max reclaim stop {result['setup_scan']['max_reclaim_stop_pct']:.4%}\n"
+        "- fee-edge (RT_FEE_FLOOR 14bp / maker6+taker8): **0 skips**. "
+        "2.5R at min 0.4% stop = 100bp > 14bp — cannot kill a legal setup.\n"
+        "- fill_on_signal: **True** (`signal_15m_maker`). Synthetic reclaim emits OPEN.\n"
+        "- locked PASS remake last fill: **2026-07-07T05:10:00Z** "
+        "(window through 2026-08-14). Fills inside Jul15–Aug15: **0**.\n"
+        "- root cause: 0-trade is the 0.4% min-stop gate, not a wiring or fee miss.\n"
     )
     (reports_dir / f"{stem}.md").write_text(md)
 

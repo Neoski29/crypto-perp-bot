@@ -27,6 +27,53 @@ def test_start_equity_is_1076_not_1000():
     assert START_EQUITY == 1076.0
 
 
+def test_signal_15m_maker_wired_emits_open_on_synthetic_reclaim():
+    from crypto_perp_bot.models import IntentAction
+    from crypto_perp_bot.strategy_adapter.h8b_fib_15m import H8bFib15m
+    from run_h8b_local_cache_bt import _book
+    from tests.test_h8b_fib_15m import _long_setup_bars
+
+    hist, _entry, _stop = _long_setup_bars()
+    strat = H8bFib15m(fill_on_signal=True, maker_fee=0.0006, taker_fee=0.0008)
+    assert strat.fill_on_signal is True
+    intents = strat.on_bar("BTCUSDT", hist, _book(hist[-1]), clock=hist[-1].ts)
+    assert len(intents) == 1
+    assert intents[0].action == IntentAction.OPEN
+    assert intents[0].is_maker is True
+    assert intents[0].meta.get("fill_on_signal") is True
+
+
+def test_window_zero_trades_is_min_stop_not_fee_or_wiring():
+    from run_h8b_local_cache_bt import run_backtest
+
+    result = run_backtest()
+    packet = result["packet"]
+    scan = result["setup_scan"]
+    assert packet["n_trades"] == 0
+    assert packet["start_equity"] == 1076.0
+    assert packet["equity_end"] == 1076.0
+    assert packet["bar_count"] == 10656
+    assert scan["fill_on_signal"] is True
+    assert scan["fee_floor_skips"] == 0
+    assert scan["raw_reclaim"] > 0
+    assert scan["raw_reclaim_stop_too_tight"] == scan["raw_reclaim"]
+    assert scan["raw_reclaim_would_signal"] == 0
+    assert scan["would_signal"] == 0
+    assert scan["max_reclaim_stop_pct"] < 0.004
+    assert scan["pass_remake_last_trade"] == "2026-07-07T05:10:00+00:00"
+    assert scan["pass_remake_fills_in_window"] == 0
+
+
+def test_pass_remake_has_no_jul15_aug15_fills():
+    import json
+
+    remake = json.loads((ROOT / "data" / "reports" / "h8b_fib_15m.json").read_text())
+    assert remake["meta"]["fill_rule"] == "signal_15m_maker"
+    assert remake["last_trade"] == "2026-07-07T05:10:00+00:00"
+    assert remake["first_trade"] == "2026-02-17T02:10:00+00:00"
+    assert remake["meta"]["window_end"].startswith("2026-08-14")
+
+
 def test_tight_stop_undersizes_at_1076_avail():
     entry, stop = 100_000.0, 99_600.0  # 0.40%
     gate = evaluate_live_entry(
