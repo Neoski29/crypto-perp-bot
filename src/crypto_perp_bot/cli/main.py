@@ -522,7 +522,7 @@ def live_start_cmd(
 @click.option("--json-out", "as_json", is_flag=True)
 def live_status_cmd(as_json: bool) -> None:
     """Live caps + last gate + account. No orders."""
-    session = _live_session()
+    session = _live_session(dry_run=True)
     extra = session.snapshot_extra()
     try:
         session._refresh_account()
