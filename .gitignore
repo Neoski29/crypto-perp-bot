@@ -65,3 +65,11 @@ data/reports/*
 !data/reports/sweep_reclaim_5m_lb24.md
 !data/reports/sweep_reclaim_5m_summary.md
 !data/reports/sweep_reclaim_5m_summary.json
+!data/reports/level_stack_5m_ln90.json
+!data/reports/level_stack_5m_ln90.md
+!data/reports/level_stack_5m_ln60.json
+!data/reports/level_stack_5m_ln60.md
+!data/reports/level_stack_5m_all90.json
+!data/reports/level_stack_5m_all90.md
+!data/reports/level_stack_5m_summary.md
+!data/reports/level_stack_5m_summary.json
