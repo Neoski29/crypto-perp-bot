@@ -32,9 +32,9 @@ notional = (equity × 2%) / (stop_frac + maker_fee + taker_fee)
 margin   = notional / min(leverage, 3)
 ```
 
-- If live equity ≥ **$1000** → account unlocked; `can_enter=true` (deposit cleared at $1076.30).
+- If live equity ≥ **$1000** → account unlocked; `can_enter=true` · `reason=armed_awaiting_signal` (deposit cleared at $1076.30).
 - If live equity &lt; **$1000** → **skip**, `status=defer_until_topup` (watch/arm still OK).
-- If a pending setup’s `required_margin_for_2pct > available` **or** stop &lt; 0.4% → skip **that signal** (`setup_margin_skip` / `stop_too_tight`). Do **not** flip the account to `defer_until_topup`.
+- If a pending setup’s `required_margin_for_2pct > available` **or** stop &lt; 0.4% → skip **that signal** (`skip_insufficient_margin` / `stop_too_tight`). Do **not** flip the account to `defer_until_topup`.
 - **Never** use `(2% / min_stop_0.4%) / 3× = 1.667× equity` as a global margin floor — that is always &gt; avail at lev≤3× and blocks live forever.
 - `computed_book` uses **live** `fetch_balance` equity, never a hardcoded $76.
 - **Never** margin-cap / 1.2% undersize. Size off **live** `fetch_balance`.

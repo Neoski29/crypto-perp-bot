@@ -93,7 +93,7 @@ def test_per_signal_skip_when_2pct_margin_exceeds_available():
     gate = evaluate_live_entry(
         equity=eq, available_margin=avail, entry=entry, stop=stop
     )
-    assert gate.status == "setup_margin_skip"
+    assert gate.status == "skip_insufficient_margin"
     assert gate.approved is False
     assert gate.details.get("can_enter") is True
     assert gate.details.get("account_unlocked") is True
@@ -120,7 +120,7 @@ def test_computed_book_uses_live_equity_not_hardcoded_76():
 
     live = computed_book_flag(1076.30, 1076.30)
     assert live["can_enter"] is True
-    assert live["reason"] == "approved"
+    assert live["reason"] == "armed_awaiting_signal"
     assert live["equity"] == 1076.30
     assert live["avail"] == 1076.30
     assert live["status"] == "OPEN"
@@ -145,7 +145,7 @@ def test_entry_readiness_unlocked_at_cleared_deposit():
     """Deposit $1076.30 / avail $1076.30 flat — can_enter true at equity floor $1000."""
     row = entry_readiness(equity=1076.30, available_margin=1076.30)
     assert row["can_enter"] is True
-    assert row["reason"] == "approved"
+    assert row["reason"] == "armed_awaiting_signal"
     assert row["account_unlocked"] is True
     assert row["equity"] == 1076.30
     assert row["avail"] == 1076.30
@@ -162,8 +162,8 @@ def test_entry_readiness_stays_open_when_pending_04pct_does_not_fit():
         equity=1076.30, available_margin=1076.30, entry=entry, stop=stop
     )
     assert row["can_enter"] is True
-    assert row["reason"] == "approved"
-    assert row["pending_skip"] == "setup_margin_skip"
+    assert row["reason"] == "armed_awaiting_signal"
+    assert row["pending_skip"] == "skip_insufficient_margin"
     assert float(row["margin_need"]) > 1076.30
     # Must not report the 1.667× no-fee figure as a global defer.
     assert row["reason"] != "defer_until_topup"

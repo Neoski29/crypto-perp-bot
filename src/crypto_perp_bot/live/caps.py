@@ -3,8 +3,9 @@
 Trader lock (2026-08-23, gate fix):
 - Account gate: fetch_balance equity ≥ $1000 → can_enter=true.
 - Per-signal only: notional = risk$ / actual_stop_pct (+ RT fees); margin = notional/lev≤3.
-  If that setup's margin > avail OR stop < 0.4% → skip THAT signal (setup_margin_skip /
-  stop_too_tight). Never a global defer_until_topup after the equity floor.
+  If that setup's margin > avail OR stop < 0.4% → skip THAT signal
+  (skip_insufficient_margin / stop_too_tight). Never a global defer_until_topup
+  after the equity floor.
 - Do NOT use (2% / min_stop_0.4%) / 3× = 1.667× equity as a capital floor — that is
   always > avail at lev≤3× and makes live entries impossible forever.
 - Size off live fetch_balance. computed_book uses that equity, never a hardcoded $76.
@@ -340,7 +341,7 @@ def evaluate_live_entry(
     if req_m > avail + 1e-9:
         return EntryGateDecision(
             False,
-            "setup_margin_skip",
+            "skip_insufficient_margin",
             (
                 f"required_margin_for_2pct {req_m:.2f} > available {avail:.2f} "
                 "— skip this signal (no margin-cap / no 1.2% undersize). "
@@ -373,7 +374,7 @@ def evaluate_live_entry(
             if min_contract_margin > avail + 1e-9:
                 return EntryGateDecision(
                     False,
-                    "setup_margin_skip",
+                    "skip_insufficient_margin",
                     "exchange min contract margin > available — skip this signal, do not force",
                     notional_usd=notional,
                     required_margin=req_m,
@@ -436,8 +437,9 @@ def entry_readiness(
     """Account-level live flag. Per-signal margin/stop never flips this after the floor.
 
     can_enter=true when fetch_balance equity ≥ $1000 (deposit cleared ~$1076.30),
-    unless halted or max 1/UTC day. A pending setup that does not fit is
-    pending_skip=setup_margin_skip / stop_too_tight — not defer_until_topup.
+    unless halted or max 1/UTC day. Reason is armed_awaiting_signal.
+    A pending setup that does not fit is pending_skip=skip_insufficient_margin
+    / stop_too_tight — not defer_until_topup.
     """
     avail = None if available_margin is None else float(available_margin)
     eq = None if equity is None else float(equity)
@@ -476,11 +478,11 @@ def entry_readiness(
         return row
     row["account_unlocked"] = True
     row["can_enter"] = True
-    row["reason"] = "approved"
+    row["reason"] = "armed_awaiting_signal"
     if setup_stop is not None and setup_stop < LIVE_MIN_STOP_PCT - 1e-12:
         row["pending_skip"] = "stop_too_tight"
     elif setup_need is not None and avail is not None and setup_need > avail + 1e-9:
-        row["pending_skip"] = "setup_margin_skip"
+        row["pending_skip"] = "skip_insufficient_margin"
     return row
 
 

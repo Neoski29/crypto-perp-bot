@@ -453,7 +453,7 @@ function renderLive(d){
   }
   if(msg){
     msg.textContent = can
-      ? 'Account unlocked (equity ≥ $1000). H8b 2% / lev≤3× / ccxt only. Tight 0.4% setups skip that signal only.'
+      ? 'Armed awaiting signal (equity ≥ $1000). H8b 2% / lev≤3× / ccxt only. Tight 0.4% setups skip that signal only.'
       : (ready.reason==='watch_only_no_balance'
           ? 'Watch/arm — no live balance in this process. Mac runner sizes off fetch_balance.'
           : (book.note||'Live entries need fetch_balance equity ≥ $1000.'));

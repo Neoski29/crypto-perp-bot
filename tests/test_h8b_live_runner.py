@@ -180,7 +180,7 @@ def test_snapshot_can_enter_true_at_cleared_deposit():
         assert snap["account_unlocked"] is True
         ready = snap["entry_readiness"]
         assert ready["can_enter"] is True
-        assert ready["reason"] == "approved"
+        assert ready["reason"] == "armed_awaiting_signal"
         assert ready["equity"] == 1076.30
         book = snap["computed_book"]
         assert book["equity"] == 1076.30
@@ -208,12 +208,12 @@ def test_tight_04pct_pending_skips_signal_not_global_defer():
         sess.available_margin = 1076.30
         out = sess._maybe_place_from_pending()
         assert out["placed"] is False
-        assert out["status"] == "setup_margin_skip"
+        assert out["status"] == "skip_insufficient_margin"
         assert ex.created == []
         snap = sess.snapshot_extra()
         assert snap["can_enter"] is True
-        assert snap["entry_readiness"]["pending_skip"] == "setup_margin_skip"
-        assert snap["entry_readiness"]["reason"] == "approved"
+        assert snap["entry_readiness"]["pending_skip"] == "skip_insufficient_margin"
+        assert snap["entry_readiness"]["reason"] == "armed_awaiting_signal"
 
 
 def test_pause_and_flatten_kill_switches():

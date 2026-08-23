@@ -4,7 +4,7 @@ Paper-first **USDT-M perpetual** bot with a **gated H8b live** path.
 
 **LIVE CAPS (do not violate):** `ccxt.mexc` swap only · H8b `signal_15m_maker` / BTCUSDT only · risk **2%** live equity · lev **≤3× isolated** · daily **−3%** kill · **max 1 / UTC day** · stop fib786 **≥0.4%** · TP **+2.5R** · BE@+1R · time-stop **90m** · fees maker **0.06%** / taker **0.08%** · **withdraw never**.
 
-**Deposit cleared** (reported $1076.30). Live `can_enter` is **true** when Mac `fetch_balance` equity ≥ **$1000**. Still 2% / lev≤3× / ccxt only / no smoke. Cloud has **no keys** — code only. Pedro: `git pull` and restart the Mac runner (`docs/H8b-LIVE-MAC.md`).
+**Deposit cleared** (reported $1076.30). Live `can_enter` is **true** · `reason=armed_awaiting_signal` when Mac `fetch_balance` equity ≥ **$1000**. Per-signal skip is `skip_insufficient_margin` on the actual stop. Still 2% / lev≤3× / ccxt only / no smoke. Cloud has **no keys** — code only.
 
 Details: [`docs/H8b-LIVE-CAPS.md`](docs/H8b-LIVE-CAPS.md) · Mac overnight: [`docs/H8b-LIVE-MAC.md`](docs/H8b-LIVE-MAC.md).
 
