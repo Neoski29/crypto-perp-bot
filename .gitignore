@@ -71,3 +71,5 @@ data/reports/*
 !data/reports/h8b_fib_15m_fee_0_008.md
 !data/reports/h8b_fib_15m_mexc_api_tip.json
 !data/reports/h8b_fib_15m_mexc_api_tip.md
+!data/reports/h8b_jul_aug_local_cache.json
+!data/reports/h8b_jul_aug_local_cache.md
