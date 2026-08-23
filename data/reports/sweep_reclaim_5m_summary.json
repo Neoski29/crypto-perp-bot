@@ -1,0 +1,24 @@
+{
+  "lines": [
+    "lb24 PRIMARY: 1000.0\u2192885.5805 n=7 t/d=0.0389 WR=0.0 PF=0.0 Sharpe=-18.102 maxDD%=0.114419 fees=20.827 funding=-0.0659 first=2026-02-20T15:55:00+00:00 last=2026-06-05T18:50:00+00:00 lean=FAIL window\u2264Aug14=ok",
+    "lb12 one-shot: 1000.0\u2192924.9357 n=11 t/d=0.0611 WR=0.2727 PF=0.4597 Sharpe=-4.7041 maxDD%=0.098395 fees=32.9608 funding=-0.0612 first=2026-03-03T10:35:00+00:00 last=2026-07-14T18:15:00+00:00 lean=FAIL window\u2264Aug14=ok"
+  ],
+  "live_orders": false,
+  "source": {
+    "BTCUSDT": "binance_usdm"
+  },
+  "lookbacks": [
+    24,
+    12
+  ],
+  "primary_lookback": 24,
+  "swing_definition": "Donchian N-bar: swing_high=max(high), swing_low=min(low) of the prior N closed 5m bars BEFORE the signal. Sweep = trade \u22650.15% beyond that extreme; reclaim = close back through the swept level on the same closed 5m. LIMIT at swept level; stop = sweep wick. Min stop 0.4% else skip. Not fib.",
+  "time_stop_minutes": 60,
+  "session_utc": [
+    7,
+    20
+  ],
+  "max_entries_per_day": 6,
+  "note": "Did not re-run H8b/fib A/B/C. Did not stop live H8b 15m. LIVE LOCKED.",
+  "primary": "lb24 PRIMARY: 1000.0\u2192885.5805 n=7 t/d=0.0389 WR=0.0 PF=0.0 Sharpe=-18.102 maxDD%=0.114419 fees=20.827 funding=-0.0659 first=2026-02-20T15:55:00+00:00 last=2026-06-05T18:50:00+00:00 lean=FAIL window\u2264Aug14=ok"
+}
