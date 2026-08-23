@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.4", "pytest-cov>=4.1"]
+live = ["ccxt>=4.5"]
 
 [project.scripts]
 perp-bot = "crypto_perp_bot.cli.main:cli"

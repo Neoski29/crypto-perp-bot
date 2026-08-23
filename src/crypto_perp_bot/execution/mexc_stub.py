@@ -1,4 +1,4 @@
-"""MEXC client stub/interface — no live orders. Live path blocked until paper gate + human sign-off."""
+"""MEXC stub/interface. Live venue client is MexcCcxtClient; this stub never places."""
 
 from __future__ import annotations
 
@@ -25,6 +25,10 @@ class MexcClientInterface(ABC):
     @abstractmethod
     def cancel_order(self, symbol: str, order_id: str) -> dict[str, Any]:
         ...
+
+    def get_positions(self, symbol: Optional[str] = None) -> list[dict[str, Any]]:
+        """Open positions. Live path is MexcCcxtClient (ccxt.mexc), not native HMAC."""
+        return []
 
     @abstractmethod
     def revoke_api_key(self) -> dict[str, Any]:

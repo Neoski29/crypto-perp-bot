@@ -53,6 +53,8 @@ class PerpBot:
             maker_fee=self.settings.maker_fee,
             taker_fee=self.settings.taker_fee,
         )
+        # Live venue client is MexcCcxtClient (ccxt.mexc). Not wired here.
+        # No always-on H8b / live place until Pedro $ cap + human sign-off.
         self.client = MexcClientStub(execution_mode=self.settings.execution_mode)
         self.kill = KillSwitch(
             daily_loss_kill_pct=self.settings.daily_loss_kill_pct,
