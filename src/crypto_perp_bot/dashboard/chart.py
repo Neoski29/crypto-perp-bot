@@ -432,7 +432,7 @@ def resolve_klines_for_trade(
     opened = opened_at or (closed_at - timedelta(hours=3) if closed_at else now - timedelta(hours=6))
     finish = closed_at or now
     days = _window_days(opened, closed_at, now)
-    _vis_from, vis_to = trade_visible_range(opened, closed_at, now)
+    vis_from, vis_to = trade_visible_range(opened, closed_at, now)
     end_ts = vis_to + INTERVAL_SEC * 6
     if closed_at is None:
         end_ts = max(end_ts, int(now.timestamp()))
@@ -452,8 +452,8 @@ def resolve_klines_for_trade(
         if _prices_align(rows, entry, end_price):
             return rows, "bundled_sample" if source == "mexc_contract" else source
 
-    start_ts = _floor_ts(int((opened - timedelta(hours=4)).timestamp()))
-    end_ts = _floor_ts(int((finish + timedelta(minutes=20)).timestamp()))
+    start_ts = _floor_ts(min(int((opened - timedelta(hours=4)).timestamp()), vis_from))
+    end_ts = _floor_ts(max(int((finish + timedelta(minutes=20)).timestamp()), vis_to))
     entry_ts = _floor_ts(int(opened.timestamp()))
     exit_ts = _floor_ts(int(closed_at.timestamp())) if closed_at is not None else None
     rows = build_synthetic_candles(

@@ -211,6 +211,8 @@ def test_live_closed_chart_has_entry_and_exit_markers():
     assert payload["visible_to"] > payload["exit_time"]
     span = payload["visible_to"] - payload["visible_from"]
     assert VISIBLE_MIN_SEC <= span <= VISIBLE_MAX_SEC
+    candle_span = payload["candles"][-1]["time"] - payload["candles"][0]["time"]
+    assert candle_span >= VISIBLE_MIN_SEC - 2 * 300
     exit_bar = next(r for r in payload["candles"] if r["time"] == payload["exit_time"])
     assert exit_bar["low"] <= payload["exit"] <= exit_bar["high"]
 
