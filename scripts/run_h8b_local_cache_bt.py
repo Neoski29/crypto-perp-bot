@@ -47,7 +47,10 @@ from crypto_perp_bot.models import (
     PositionLeg,
     Side,
 )
+from crypto_perp_bot.risk_engine.engine import round_trip_fee_frac, stop_distance_frac
 from crypto_perp_bot.strategy_adapter.h8b_fib_15m import (
+    H8B_MAKER_FEE,
+    H8B_TAKER_FEE,
     H8bFib15m,
     SWING_BARS_15M,
     edge_below_fee_floor,
@@ -66,9 +69,12 @@ CACHE_PATH = ROOT / "data" / "cache" / "BTCUSDT_5m_2026-07-10_2026-08-16.json"
 WINDOW_START = datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc)
 WINDOW_END = datetime(2026, 8, 15, 23, 59, 59, tzinfo=timezone.utc)
 START_EQUITY = 1076.0
+PASS_EQUITY = 1000.0  # locked PASS remake book
 LOOKBACK_5M = 500
 SLIP_BP = 0.0001  # 1 bp worse on taker stop / time-stop
 SPREAD_BPS = 1.0
+SIZE_LIVE_UNDERSIZE = "live_undersize"
+SIZE_PASS_PAPER_2PCT = "pass_paper_2pct"
 
 
 def _as_utc(ts: datetime) -> datetime:
@@ -233,32 +239,47 @@ def _exit_price(side: Side, reason: str, bar: Candle, live: dict[str, Any]) -> t
     return px, True
 
 
-def _mtm(equity: float, pos: Optional[Position], mark: float) -> float:
+def _mtm(equity: float, pos: Optional[Position], mark: float, taker_fee: float) -> float:
     if pos is None or pos.total_size <= 0 or mark <= 0:
         return float(equity)
     if pos.side == Side.LONG:
         upnl = (mark - pos.avg_entry) * pos.total_size
     else:
         upnl = (pos.avg_entry - mark) * pos.total_size
-    exit_fee = mark * pos.total_size * LIVE_TAKER_FEE
+    exit_fee = mark * pos.total_size * float(taker_fee)
     return float(equity) + upnl - exit_fee
+
+
+def _pass_paper_notional(equity: float, entry: float, stop: float, maker_fee: float, taker_fee: float) -> float:
+    """Locked PASS remake size: 2% equity / (stop + 2× maker) on signal_15m_maker."""
+    if equity <= 0 or entry <= 0:
+        return 0.0
+    denom = stop_distance_frac(entry, stop) + round_trip_fee_frac(True, maker_fee, taker_fee)
+    if denom <= 1e-12:
+        return 0.0
+    return (float(equity) * LIVE_RISK_PCT) / denom
 
 
 def run_backtest(
     *,
     cache_path: Path = CACHE_PATH,
     start_equity: float = START_EQUITY,
+    maker_fee: float = LIVE_MAKER_FEE,
+    taker_fee: float = LIVE_TAKER_FEE,
+    size_mode: str = SIZE_LIVE_UNDERSIZE,
 ) -> dict[str, Any]:
     candles, cache_meta = load_local_cache(cache_path)
     if not candles:
         raise RuntimeError("empty local cache")
+    if size_mode not in (SIZE_LIVE_UNDERSIZE, SIZE_PASS_PAPER_2PCT):
+        raise ValueError(f"unknown size_mode {size_mode}")
 
     strat = H8bFib15m(
         size_usd=0.0,
         leverage=LIVE_MAX_LEVERAGE,
         max_spread_bps=LIVE_MAX_SPREAD_BPS,
-        taker_fee=LIVE_TAKER_FEE,
-        maker_fee=LIVE_MAKER_FEE,
+        taker_fee=taker_fee,
+        maker_fee=maker_fee,
         allow_hybrid_add=False,
         risk_pct=LIVE_RISK_PCT,
         min_stop_pct=LIVE_MIN_STOP_PCT,
@@ -303,7 +324,7 @@ def run_backtest(
             gross = (exit_px - pos.avg_entry) * size
         else:
             gross = (pos.avg_entry - exit_px) * size
-        exit_fee = abs(exit_px * size) * LIVE_TAKER_FEE
+        exit_fee = abs(exit_px * size) * taker_fee
         entry_fee = float(open_row["entry_fee"])
         equity += gross - exit_fee
         pnl = gross - entry_fee - exit_fee
@@ -380,67 +401,86 @@ def run_backtest(
             if kill.halted:
                 strat._live.pop(SYMBOL, None)
                 continue
-            gate = evaluate_live_entry(
-                equity=equity,
-                available_margin=equity,
-                entry=float(intent.entry_price),
-                stop=float(intent.stop_price),
-                leverage=LIVE_MAX_LEVERAGE,
-                entries_today=0,
-                halted=kill.halted,
-                maker_fee=LIVE_MAKER_FEE,
-                taker_fee=LIVE_TAKER_FEE,
-            )
-            if not gate.approved or gate.notional_usd <= 0:
-                strat._live.pop(SYMBOL, None)
-                skips.append(
-                    {
-                        "ts": now.isoformat(),
-                        "status": gate.status,
-                        "reason": gate.reason,
-                    }
-                )
-                continue
             entry = float(intent.limit_price or intent.entry_price)
-            qty = gate.notional_usd / entry
-            entry_fee = gate.notional_usd * LIVE_MAKER_FEE
+            stop_px = float(intent.stop_price)
+            if size_mode == SIZE_PASS_PAPER_2PCT:
+                notional = _pass_paper_notional(
+                    equity, entry, stop_px, maker_fee, taker_fee
+                )
+                if notional <= 0:
+                    strat._live.pop(SYMBOL, None)
+                    skips.append({"ts": now.isoformat(), "status": "skip_size", "reason": "pass_paper_2pct"})
+                    continue
+                model = SIZE_PASS_PAPER_2PCT
+                lev = LIVE_MAX_LEVERAGE
+                risk_eff = LIVE_RISK_PCT
+                stop_pct = stop_distance_frac(entry, stop_px)
+                n_full += 1
+            else:
+                gate = evaluate_live_entry(
+                    equity=equity,
+                    available_margin=equity,
+                    entry=entry,
+                    stop=stop_px,
+                    leverage=LIVE_MAX_LEVERAGE,
+                    entries_today=0,
+                    halted=kill.halted,
+                    maker_fee=maker_fee,
+                    taker_fee=taker_fee,
+                )
+                if not gate.approved or gate.notional_usd <= 0:
+                    strat._live.pop(SYMBOL, None)
+                    skips.append(
+                        {
+                            "ts": now.isoformat(),
+                            "status": gate.status,
+                            "reason": gate.reason,
+                        }
+                    )
+                    continue
+                notional = gate.notional_usd
+                model = gate.size_model
+                lev = float(gate.leverage)
+                risk_eff = gate.risk_pct_effective
+                stop_pct = gate.stop_pct
+                if model == "full_2pct":
+                    n_full += 1
+                elif model == "sized_to_avail_margin":
+                    n_undersize += 1
+            qty = notional / entry
+            entry_fee = notional * maker_fee
             equity -= entry_fee
             pos = Position(
                 symbol=SYMBOL,
                 side=intent.side,
-                leverage=float(gate.leverage),
+                leverage=float(lev),
                 legs=[
                     PositionLeg(
                         entry_price=entry,
                         size=qty,
-                        stop_price=float(intent.stop_price),
+                        stop_price=stop_px,
                     )
                 ],
-                trail_stop=float(intent.stop_price),
+                trail_stop=stop_px,
                 opened_at=now,
             )
             live = strat._live.get(SYMBOL)
             if live is not None:
                 live["entry"] = entry
-                live["original_size_usd"] = gate.notional_usd
-            model = gate.size_model
-            if model == "full_2pct":
-                n_full += 1
-            elif model == "sized_to_avail_margin":
-                n_undersize += 1
+                live["original_size_usd"] = notional
             open_row = {
                 "symbol": SYMBOL,
                 "side": intent.side.value,
                 "entry": entry,
                 "entry_ts": now.isoformat(),
-                "stop": float(intent.stop_price),
+                "stop": stop_px,
                 "take_profit": intent.take_profit,
-                "notional": gate.notional_usd,
+                "notional": notional,
                 "qty": qty,
-                "leverage": gate.leverage,
+                "leverage": lev,
                 "size_model": model,
-                "risk_pct_effective": gate.risk_pct_effective,
-                "stop_pct": gate.stop_pct,
+                "risk_pct_effective": risk_eff,
+                "stop_pct": stop_pct,
                 "entry_fee": entry_fee,
                 "fill_kind": (intent.meta or {}).get("fill_kind") or "maker",
             }
@@ -454,7 +494,7 @@ def run_backtest(
         if kill.check_daily_loss(equity, day_start_equity) and pos is not None:
             close_now(bar, "daily_kill")
 
-        equity_curve.append(_mtm(equity, pos, float(bar.close)))
+        equity_curve.append(_mtm(equity, pos, float(bar.close), taker_fee))
 
     if pos is not None:
         close_now(candles[-1], "flatten_end")
@@ -482,6 +522,9 @@ def run_backtest(
         "start_equity": start_equity,
         "data_path": cache_meta["path"],
         "bar_count": cache_meta["bar_count"],
+        "size_mode": size_mode,
+        "maker_fee": maker_fee,
+        "taker_fee": taker_fee,
     }
     return {
         "packet": packet,
@@ -492,8 +535,8 @@ def run_backtest(
             "signal": LIVE_SIGNAL,
             "fill_rule": "signal_15m_maker",
             "commit_lock": "76b0d0e",
-            "sizing": "full_2pct_prefer_undersize_to_fit",
-            "fees": {"maker": LIVE_MAKER_FEE, "taker": LIVE_TAKER_FEE},
+            "sizing": size_mode,
+            "fees": {"maker": maker_fee, "taker": taker_fee},
             "caps": {
                 "max_entries_per_utc_day": LIVE_MAX_ENTRIES_PER_UTC_DAY,
                 "min_stop_pct": LIVE_MIN_STOP_PCT,
@@ -537,9 +580,12 @@ def _na(value: Any) -> Any:
     return "n/a" if value is None else value
 
 
-def format_packet(packet: dict[str, Any]) -> str:
+def format_packet(packet: dict[str, Any], label: str = "") -> str:
+    head = "H8b signal_15m_maker LOCAL CACHE PACKET"
+    if label:
+        head = f"{head} {label}"
     return (
-        "H8b signal_15m_maker LOCAL CACHE PACKET\n"
+        f"{head}\n"
         f"  n trades              {packet['n_trades']}\n"
         f"  win rate              {_na(packet['win_rate'])}\n"
         f"  net P&L $             {packet['net_pnl_usd']}\n"
@@ -551,63 +597,106 @@ def format_packet(packet: dict[str, Any]) -> str:
         f"  undersized vs full 2% {packet['undersized_trades']} / {packet['full_2pct_trades']}\n"
         f"  equity end            {packet['equity_end']}\n"
         f"  start equity used     {packet['start_equity']}\n"
+        f"  fees                  {packet.get('maker_fee')}/{packet.get('taker_fee')}\n"
+        f"  size_mode             {packet.get('size_mode')}\n"
         f"  data path             {packet['data_path']}\n"
         f"  bar count             {packet['bar_count']}\n"
     )
 
 
-def write_reports(result: dict[str, Any], reports_dir: Path) -> None:
+def write_reports(bundle: dict[str, Any], reports_dir: Path) -> None:
     reports_dir.mkdir(parents=True, exist_ok=True)
-    packet = result["packet"]
     stem = "h8b_jul_aug_local_cache"
-    (reports_dir / f"{stem}.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
-    reasons: dict[str, int] = {}
-    for t in result["trades"]:
-        reasons[t.get("reason") or "?"] = reasons.get(t.get("reason") or "?", 0) + 1
+    (reports_dir / f"{stem}.json").write_text(json.dumps(bundle, indent=2, default=str) + "\n")
+    live = bundle["A_live"]
+    ctrl = bundle["B_pass"]
+    scan = live["setup_scan"]
+    n_a = live["packet"]["n_trades"]
+    n_b = ctrl["packet"]["n_trades"]
+    if n_b > 0 and n_a == 0:
+        flag = (
+            "FLAG: control B n>0 while live A n=0 — fee/sizing bug "
+            "(signals exist; live path dropped them)."
+        )
+    elif n_a == 0 and n_b == 0:
+        flag = (
+            "Both A and B n=0. Not a fee/sizing delta. "
+            "Reconciles to PASS last fill 2026-07-07T05:10Z."
+        )
+    else:
+        flag = f"A n={n_a} B n={n_b}."
     md = (
-        "# H8b Jul–Aug local-cache packet (LIVE LOCKED)\n\n"
-        "Fast path: JSON cache only. No OHLCV download. No Mac / live orders.\n"
-        "Strategy: H8b `signal_15m_maker` (fib618 maker / fib786 stop), "
-        "Toronto PR#16 / `76b0d0e` undersize-to-fit.\n\n"
-        "## ONE packet\n\n"
+        "# H8b Jul–Aug local-cache packets (LIVE LOCKED)\n\n"
+        "Same BTCUSDT cache · same window · min_stop **0.4% not loosened**.\n\n"
+        "## A) live tip 6/8 + undersize-to-fit @ $1076\n\n"
         "```\n"
-        f"{format_packet(packet)}"
+        f"{format_packet(live['packet'], 'A live 6/8 undersize @ $1076')}"
         "```\n\n"
-        "## Knobs\n\n"
-        f"- fill_rule: `{result['meta']['fill_rule']}`\n"
-        f"- fees: maker {LIVE_MAKER_FEE:.4%} / taker {LIVE_TAKER_FEE:.4%}\n"
-        f"- sizing: prefer full 2% @ ≤3×; else size to avail (eff risk <2%)\n"
-        f"- caps: max 1/UTC day · min stop 0.4% · BE@1R · TP +2.5R · 90m time-stop\n"
-        f"- start equity: **${packet['start_equity']:.0f}** (not $1000)\n"
-        f"- entry window: 2026-07-15 → 2026-08-15 UTC inclusive\n"
-        f"- warmup: Jul 10 → Jul 15 bars only (no entries)\n"
-        f"- cache: `{packet['data_path']}` · {packet['bar_count']} bars · "
-        f"source `{result['cache'].get('source')}`\n"
-        f"- exit reasons: {reasons}\n"
-        f"- skipped live gates: {len(result['skips'])}\n"
-        f"- skip histogram (15m closes, strategy order): {result['setup_scan']['skip_histogram']}\n"
-        f"- raw reclaim (pre-stop): {result['setup_scan']['raw_reclaim']} · "
-        f"all stop-tight={result['setup_scan']['raw_reclaim_stop_too_tight']} · "
-        f"fee-floor={result['setup_scan']['raw_reclaim_fee_floor']} · "
-        f"would_signal={result['setup_scan']['raw_reclaim_would_signal']} · "
-        f"max reclaim stop {result['setup_scan']['max_reclaim_stop_pct']:.4%}\n"
-        "- fee-edge (RT_FEE_FLOOR 14bp / maker6+taker8): **0 skips**. "
-        "2.5R at min 0.4% stop = 100bp > 14bp — cannot kill a legal setup.\n"
-        "- fill_on_signal: **True** (`signal_15m_maker`). Synthetic reclaim emits OPEN.\n"
-        "- locked PASS remake last fill: **2026-07-07T05:10:00Z** "
-        "(window through 2026-08-14). Fills inside Jul15–Aug15: **0**.\n"
-        "- root cause: 0-trade is the 0.4% min-stop gate, not a wiring or fee miss.\n"
+        "## B) frozen PASS 2/6 · no undersize · paper 2%\n\n"
+        "Locked remake path: `H8B_MAKER_FEE=0.0002` / `H8B_TAKER_FEE=0.0006`, "
+        "`fill_on_signal=True`, size = 2% equity / (stop + 2× maker). "
+        "No `evaluate_live_entry`, no margin cap, no $1000 live floor. "
+        f"Start equity **${PASS_EQUITY:.0f}** (PASS remake book).\n\n"
+        "```\n"
+        f"{format_packet(ctrl['packet'], 'B frozen 2/6 paper 2% no undersize')}"
+        "```\n\n"
+        "## Skip histogram + root cause\n\n"
+        f"- skip histogram (15m closes, strategy order): {scan['skip_histogram']}\n"
+        f"- raw reclaim (pre-stop): {scan['raw_reclaim']} · "
+        f"all stop-tight={scan['raw_reclaim_stop_too_tight']} · "
+        f"fee-floor={scan['raw_reclaim_fee_floor']} · "
+        f"would_signal={scan['raw_reclaim_would_signal']} · "
+        f"max reclaim stop {scan['max_reclaim_stop_pct']:.4%}\n"
+        f"- A vs B n_trades: {n_a} vs {n_b}. {flag}\n"
+        "- fill_on_signal: **True** (`signal_15m_maker`). min_stop 0.4% unchanged.\n"
+        "- locked PASS remake last fill: **2026-07-07T05:10:00Z**. "
+        "Fills inside Jul15–Aug15: **0**.\n"
+        "- root cause: 0-trade is the 0.4% min-stop gate, not a 6/8 or undersize miss.\n"
     )
     (reports_dir / f"{stem}.md").write_text(md)
+
+
+def run_both() -> dict[str, Any]:
+    live = run_backtest(
+        start_equity=START_EQUITY,
+        maker_fee=LIVE_MAKER_FEE,
+        taker_fee=LIVE_TAKER_FEE,
+        size_mode=SIZE_LIVE_UNDERSIZE,
+    )
+    ctrl = run_backtest(
+        start_equity=PASS_EQUITY,
+        maker_fee=H8B_MAKER_FEE,
+        taker_fee=H8B_TAKER_FEE,
+        size_mode=SIZE_PASS_PAPER_2PCT,
+    )
+    n_a = live["packet"]["n_trades"]
+    n_b = ctrl["packet"]["n_trades"]
+    return {
+        "A_live": live,
+        "B_pass": ctrl,
+        "delta": {
+            "n_trades_A": n_a,
+            "n_trades_B": n_b,
+            "fee_sizing_bug": bool(n_b > 0 and n_a == 0),
+            "note": (
+                "FLAG fee/sizing bug"
+                if n_b > 0 and n_a == 0
+                else "both n=0 — min_stop 0.4%, not fee/sizing"
+            ),
+        },
+    }
 
 
 def main() -> int:
     if not CACHE_PATH.is_file():
         print(f"missing local cache (no download): {CACHE_PATH}", file=sys.stderr)
         return 2
-    result = run_backtest()
-    write_reports(result, ROOT / "data" / "reports")
-    print(format_packet(result["packet"]), end="")
+    bundle = run_both()
+    write_reports(bundle, ROOT / "data" / "reports")
+    print(format_packet(bundle["A_live"]["packet"], "A live 6/8 undersize @ $1076"), end="")
+    print(format_packet(bundle["B_pass"]["packet"], "B frozen 2/6 paper 2% no undersize"), end="")
+    print(f"delta n_A={bundle['delta']['n_trades_A']} n_B={bundle['delta']['n_trades_B']} "
+          f"fee_sizing_bug={bundle['delta']['fee_sizing_bug']}")
     return 0
 
 

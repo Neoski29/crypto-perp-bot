@@ -44,7 +44,7 @@ def test_signal_15m_maker_wired_emits_open_on_synthetic_reclaim():
 
 
 def test_window_zero_trades_is_min_stop_not_fee_or_wiring():
-    from run_h8b_local_cache_bt import run_backtest
+    from run_h8b_local_cache_bt import run_both, run_backtest
 
     result = run_backtest()
     packet = result["packet"]
@@ -62,6 +62,28 @@ def test_window_zero_trades_is_min_stop_not_fee_or_wiring():
     assert scan["max_reclaim_stop_pct"] < 0.004
     assert scan["pass_remake_last_trade"] == "2026-07-07T05:10:00+00:00"
     assert scan["pass_remake_fills_in_window"] == 0
+
+
+def test_pass_control_also_zero_not_fee_sizing_bug():
+    from run_h8b_local_cache_bt import (
+        H8B_MAKER_FEE,
+        H8B_TAKER_FEE,
+        PASS_EQUITY,
+        SIZE_PASS_PAPER_2PCT,
+        run_both,
+    )
+
+    bundle = run_both()
+    a = bundle["A_live"]["packet"]
+    b = bundle["B_pass"]["packet"]
+    assert a["n_trades"] == 0
+    assert b["n_trades"] == 0
+    assert b["start_equity"] == PASS_EQUITY
+    assert b["maker_fee"] == H8B_MAKER_FEE
+    assert b["taker_fee"] == H8B_TAKER_FEE
+    assert b["size_mode"] == SIZE_PASS_PAPER_2PCT
+    assert b["undersized_trades"] == 0
+    assert bundle["delta"]["fee_sizing_bug"] is False
 
 
 def test_pass_remake_has_no_jul15_aug15_fills():
