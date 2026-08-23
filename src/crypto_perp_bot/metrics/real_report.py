@@ -214,6 +214,11 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"| Max DD | {report.get('max_dd_dollars')} ({report.get('max_dd_pct')}) |",
         f"| Profit factor | {report.get('profit_factor')} |",
         f"| Fee drag % | {report.get('fee_drag_pct')} |",
+        f"| Fees total | {report.get('fees_total')} |",
+        f"| Funding paid net | {report.get('funding_paid_net')} |",
+        f"| Trades/day | {report.get('trades_per_day')} |",
+        f"| First trade | {report.get('first_trade')} |",
+        f"| Last trade | {report.get('last_trade')} |",
         "",
         "## Pass / fail (does **not** unlock live)",
         "",
@@ -222,6 +227,24 @@ def render_markdown(report: dict[str, Any]) -> str:
     ]
     for k, v in (g.get("checks") or {}).items():
         lines.append(f"- `{k}`: {'ok' if v else 'FAIL'}")
+    lg = report.get("lean_gate") or {}
+    if lg:
+        lines += [
+            "",
+            "## Lean PASS / FAIL (does **not** unlock live)",
+            "",
+            f"**Result: {'PASS' if lg.get('passed') else 'FAIL'}**",
+            "",
+        ]
+        for k, v in (lg.get("checks") or {}).items():
+            lines.append(f"- `{k}`: {'ok' if v else 'FAIL'}")
+        lines.append(f"- top1_win_share: `{lg.get('top1_win_share')}`")
+        lines.append(f"- death_miracle: `{lg.get('death_miracle')}`")
+    cl = report.get("checklist") or {}
+    if cl:
+        lines += ["", "## Checklist", ""]
+        for k, v in cl.items():
+            lines.append(f"- `{k}`: {'ok' if v else 'FAIL'}")
     lines += ["", "## Data quality", "", "```json", json.dumps(dq, indent=2), "```", ""]
     lines += ["## Per symbol", ""]
     for sym, row in (report.get("per_symbol") or {}).items():
