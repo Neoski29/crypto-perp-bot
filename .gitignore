@@ -47,3 +47,8 @@ data/reports/*
 !data/reports/orb_utc_1h_90d.md
 !data/reports/vwap_trend_hold_90d.json
 !data/reports/vwap_trend_hold_90d.md
+!data/reports/h8b_fib_5m_1perday.json
+!data/reports/h8b_fib_5m_1perday.md
+!data/reports/h8b_fib_5m_6perday.json
+!data/reports/h8b_fib_5m_6perday.md
+!data/reports/h8b_fib_5m_summary.md
