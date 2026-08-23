@@ -146,6 +146,21 @@ def test_signal_then_later_maker_fill_no_lookahead():
     assert "BTCUSDT" not in strat._pending
 
 
+def test_fill_on_signal_maker_open_on_reclaim():
+    hist, entry, stop = _long_setup_bars()
+    strat = H8bFib15m(fill_on_signal=True)
+    book = _book(entry + 0.4, ts=hist[-1].ts)
+    intents = strat.on_bar("BTCUSDT", hist, book, clock=hist[-1].ts)
+    assert len(intents) == 1
+    intent = intents[0]
+    assert intent.action == IntentAction.OPEN
+    assert intent.is_maker is True
+    assert intent.limit_price == pytest.approx(entry, rel=1e-9)
+    assert intent.stop_price == pytest.approx(stop, rel=1e-6)
+    assert intent.meta.get("fill_on_signal") is True
+    assert "BTCUSDT" not in strat._pending
+
+
 def test_eth_ignored_and_one_entry_per_day():
     hist, entry, _stop = _long_setup_bars()
     strat = H8bFib15m()
@@ -227,6 +242,47 @@ def test_live_place_order_still_locked():
         MexcClientStub(execution_mode="paper").place_order(symbol="BTCUSDT")
     with pytest.raises(RuntimeError, match="LIVE ORDER PLACEMENT DISABLED"):
         MexcClientStub(execution_mode="live").place_order(symbol="BTCUSDT")
+
+
+def test_mexc_api_fee_override_does_not_change_other_knobs():
+    s = build_strategy(
+        "h8b_fib_15m",
+        leverage=3.0,
+        risk_pct=0.02,
+        maker_fee=0.0006,
+        taker_fee=0.0008,
+    )
+    assert isinstance(s, H8bFib15m)
+    assert s.maker_fee == pytest.approx(0.0006)
+    assert s.taker_fee == pytest.approx(0.0008)
+    assert s.tp_r == pytest.approx(2.5)
+    assert s.time_stop_minutes == 90
+    assert s.max_entries_per_day == 1
+    assert s.risk_pct == pytest.approx(0.02)
+    assert s.min_stop_pct == pytest.approx(0.004)
+    assert s.allow_hybrid_add is False
+
+
+def test_taker_stop_exit_applies_optional_1bp_slip():
+    from crypto_perp_bot.execution.paper import PaperMatcher
+    from crypto_perp_bot.models import Position, PositionLeg
+    from crypto_perp_bot.risk_engine.engine import RiskEngine
+
+    risk = RiskEngine(maker_fee=0.0006, taker_fee=0.0008)
+    matcher = PaperMatcher(risk, maker_fee=0.0006, taker_fee=0.0008, exit_slip_bp=0.0001)
+    matcher.positions["BTCUSDT"] = Position(
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        leverage=3.0,
+        legs=[PositionLeg(entry_price=100.0, size=1.0, stop_price=99.0)],
+        trail_stop=99.0,
+    )
+    book = _book(100.0, spread_bps=2.0)
+    fill = matcher.close_position("BTCUSDT", book)
+    assert fill is not None
+    assert fill.is_maker is False
+    assert fill.price == pytest.approx(book.bid * 0.9999)
+    assert fill.fee == pytest.approx(fill.price * 1.0 * 0.0008)
 
 
 def test_state_roundtrip():
