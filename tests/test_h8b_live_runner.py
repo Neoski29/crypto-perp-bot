@@ -190,7 +190,8 @@ def test_snapshot_can_enter_true_at_cleared_deposit():
         assert book["label"] == "live_fetch_balance"
 
 
-def test_tight_04pct_pending_skips_signal_not_global_defer():
+def test_tight_04pct_pending_undersizes_to_avail_not_global_defer():
+    """Live ~$1324 full-2% margin vs ~$1076 avail: place reduced size, expose eff risk."""
     with tempfile.TemporaryDirectory() as td:
         ex = FakeExchange()
         sess = _session(td, ex, live=True)
@@ -207,13 +208,75 @@ def test_tight_04pct_pending_skips_signal_not_global_defer():
         sess.live_equity = 1076.30
         sess.available_margin = 1076.30
         out = sess._maybe_place_from_pending()
+        assert out["placed"] is True
+        assert out["status"] == "sized_to_avail_margin"
+        assert out["size_model"] == "sized_to_avail_margin"
+        assert out["risk_pct_effective"] < 0.02
+        assert out["notional_usd"] == 1076.30 * 3.0
+        assert out["size"] == out["notional_usd"] / 100_000.0
+        assert ex.created
+        assert ex.created[0]["amount"] == out["size"]
+        assert out["order"]["risk_pct_effective"] == out["risk_pct_effective"]
+        assert out["order"]["size"] == out["size"]
+        snap = sess.snapshot_extra()
+        # Place consumed the 1/UTC-day slot — account stays unlocked in last_gate.
+        assert snap["last_gate"]["status"] == "sized_to_avail_margin"
+        assert snap["last_gate"]["details"]["account_unlocked"] is True
+        assert snap["last_place_receipt"]["risk_pct_effective"] < 0.02
+        assert snap["last_place_receipt"]["size"] == out["size"]
+        assert snap["entries_today"] == 1
+        assert snap["entry_readiness"]["reason"] == "max_1_per_utc_day"
+
+
+def test_places_full_2pct_receipt_exposes_size_and_eff_risk():
+    with tempfile.TemporaryDirectory() as td:
+        ex = FakeExchange()
+        sess = _session(td, ex, live=True)
+        sess.strategy._pending["BTCUSDT"] = {
+            "side": Side.LONG,
+            "fib618": 100_000.0,
+            "fib786": 98_000.0,
+            "stop_distance": 2000.0,
+            "take_profit": 105_000.0,
+            "signal_ts": BASE,
+            "day": BASE.date(),
+            "expected_edge_bps": 500.0,
+        }
+        sess.live_equity = 1076.0
+        sess.available_margin = 1076.0
+        out = sess._maybe_place_from_pending()
+        assert out["placed"] is True
+        assert out["status"] == "approved"
+        assert out["size_model"] == "full_2pct"
+        assert abs(out["risk_pct_effective"] - 0.02) < 1e-9
+        assert out["size"] > 0
+        assert out["notional_usd"] == out["size"] * 100_000.0
+        assert ex.created[0]["amount"] == out["size"]
+
+
+def test_skip_when_min_venue_size_cannot_fit():
+    with tempfile.TemporaryDirectory() as td:
+        ex = FakeExchange()
+        sess = _session(td, ex, live=True)
+        sess.strategy._pending["BTCUSDT"] = {
+            "side": Side.LONG,
+            "fib618": 100_000.0,
+            "fib786": 99_600.0,
+            "stop_distance": 400.0,
+            "take_profit": 101_000.0,
+            "signal_ts": BASE,
+            "day": BASE.date(),
+            "expected_edge_bps": 100.0,
+        }
+        sess.live_equity = 1076.30
+        sess.available_margin = 1.0
+        out = sess._maybe_place_from_pending()
         assert out["placed"] is False
         assert out["status"] == "skip_insufficient_margin"
         assert ex.created == []
         snap = sess.snapshot_extra()
         assert snap["can_enter"] is True
         assert snap["entry_readiness"]["pending_skip"] == "skip_insufficient_margin"
-        assert snap["entry_readiness"]["reason"] == "armed_awaiting_signal"
 
 
 def test_pause_and_flatten_kill_switches():

@@ -343,14 +343,14 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 
   <div class="card" id="liveCard">
     <h2>H8b live (ccxt.mexc) · HARD CAPS</h2>
-    <div class="hint" id="liveCaps">signal_15m_maker · 2% · lev≤3× isolated · daily −3% · max 1/UTC day · equity floor $1000 (deposit cleared) · no 1-contract smoke</div>
+    <div class="hint" id="liveCaps">signal_15m_maker · prefer full 2% · undersize-to-fit if margin short · lev≤3× isolated · daily −3% · max 1/UTC day · equity floor $1000 · no 1-contract smoke</div>
     <div class="hint" id="liveStatus" style="margin-top:8px">ARM/WATCH OK. Live entries unlock when fetch_balance equity ≥ $1000.</div>
     <div class="gate" id="liveGate">
       <div><span class="no" id="canEnter">can_enter = …</span></div>
       <div id="gateReason">reason = waiting for live equity</div>
       <div id="gateNeed">margin_need = full 2% @ ≥0.4% / 3× (per setup)</div>
       <div id="gateAvail">avail / equity from fetch_balance · floor = $1,000</div>
-      <div id="gateSmoke">1ctr ~$7.7 venue-ok · Trader forbids smoke / margin-cap</div>
+      <div id="gateSmoke">1ctr ~$7.7 min venue · Pedro unlocked undersize-to-fit · no 1-contract smoke</div>
     </div>
     <div class="row">
       <button id="btnLiveArm" type="button">Arm H8b live watch</button>
@@ -526,16 +526,23 @@ function renderLive(d){
   const reason = ready.reason || book.reason || 'watch_only_no_balance';
   document.getElementById('canEnter').className = can?'yes':'no';
   document.getElementById('canEnter').textContent = 'can_enter = '+(can?'true':'false')+(can?'':' · BLOCKED');
-  document.getElementById('gateReason').textContent = 'reason = '+reason+(skip?(' · pending_skip = '+skip):'');
-  document.getElementById('gateNeed').textContent = 'margin_need ≈ '+(need==null?'n/a (no pending setup)':('$'+money(need)))+' (this setup 2% / actual stop / 3×)';
+  const skipLabel = skip==='sized_to_avail_margin' ? 'size' : 'pending_skip';
+  document.getElementById('gateReason').textContent = 'reason = '+reason+(skip?(' · '+skipLabel+' = '+skip):'');
+  document.getElementById('gateNeed').textContent = 'margin_need ≈ '+(need==null?'n/a (no pending setup)':('$'+money(need)))+' (full 2% / actual stop / 3×; undersize if need > avail)';
   document.getElementById('gateAvail').textContent = 'avail = '+(avail==null?'n/a':('$'+money(avail)))+' · equity = '+(beq==null?'n/a':('$'+money(beq)))+' · floor = $1,000';
   const smoke=document.getElementById('gateSmoke');
+  const gate=live.last_gate||live.last_place_receipt||{};
+  let sizeLine = '1ctr ~$'+(book.min_1ctr_notional||7.7)+' min venue · Pedro unlocked undersize-to-fit · no 1-contract smoke';
+  if(gate.notional_usd!=null || gate.risk_pct_effective!=null){
+    const rp = gate.risk_pct_effective==null ? 'n/a' : ((Number(gate.risk_pct_effective)*100).toFixed(3)+'%');
+    sizeLine += ' · last size '+ (gate.size!=null?gate.size:'—') +' ctr · notional $'+(gate.notional_usd!=null?money(gate.notional_usd):'—')+' · risk_pct_effective '+rp;
+  }
   if(smoke){
-    smoke.textContent = '1ctr ~$'+(book.min_1ctr_notional||7.7)+' venue-ok · Trader forbids smoke / margin-cap';
+    smoke.textContent = sizeLine;
   }
   if(msg){
     msg.textContent = can
-      ? 'Armed awaiting signal (equity ≥ $1000). H8b 2% / lev≤3× / ccxt only. Tight 0.4% setups skip that signal only.'
+      ? 'Armed awaiting signal (equity ≥ $1000). Prefer full 2%; size to avail at lev≤3× if that margin does not fit. Stop <0.4% still skips.'
       : (ready.reason==='watch_only_no_balance'
           ? 'Watch/arm — no live balance in this process. Mac runner sizes off fetch_balance.'
           : (book.note||'Live entries need fetch_balance equity ≥ $1000.'));
@@ -768,9 +775,16 @@ function sideLabel(s){
 function humanStatus(d){
   if(d.paused) return 'Paused';
   const opens=d.open_trades||[];
-  if(opens.length) return 'In a trade';
-  if(d.running||d.want_running) return 'Live · waiting for next trade';
-  return 'Live · stopped';
+  const gate=(d.live&& (d.live.last_gate||d.live.last_place_receipt))||{};
+  let sizeBit='';
+  if(gate.status||gate.size!=null||gate.risk_pct_effective!=null){
+    const rp=gate.risk_pct_effective==null?'':(' · risk '+(Number(gate.risk_pct_effective)*100).toFixed(3)+'%');
+    const sz=gate.size==null?'':(' · '+gate.size+' ctr');
+    sizeBit=' · '+(gate.status||gate.size_model||'sized')+sz+rp;
+  }
+  if(opens.length) return 'In a trade'+sizeBit;
+  if(d.running||d.want_running) return 'Live · waiting for next trade'+sizeBit;
+  return 'Live · stopped'+sizeBit;
 }
 function asCurvePts(raw, lastTs){
   if(!raw||!raw.length) return [];

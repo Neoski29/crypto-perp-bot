@@ -4,7 +4,7 @@ Run **H8b `signal_15m_maker`** 24/7 on a small Linux box. The Mac overnight path
 
 Cloud agents still have **no keys**. This repo ships the package only. You paste secrets on the VPS into `.env` (gitignored).
 
-**LIVE CAPS** (do not violate): `ccxt.mexc` swap · H8b `signal_15m_maker` · BTCUSDT · 2% · lev ≤3× isolated · fees 6/8 · daily −3% · max 1/UTC day · withdraw never. Details: [H8b-LIVE-CAPS.md](H8b-LIVE-CAPS.md).
+**LIVE CAPS** (do not violate): `ccxt.mexc` swap · H8b `signal_15m_maker` · BTCUSDT · prefer full 2% · undersize-to-fit if that margin &gt; avail (Pedro unlocked) · lev ≤3× isolated · fees 6/8 · daily −3% · max 1/UTC day · withdraw never. Details: [H8b-LIVE-CAPS.md](H8b-LIVE-CAPS.md).
 
 ## What you get
 
@@ -169,5 +169,5 @@ Rules when falling back:
 - Commit `.env`, tunnel tokens, or MEXC keys
 - Expose `8787` on `0.0.0.0` / a public firewall
 - Enable withdrawals on the API key
-- Run smoke / margin-cap unless you explicitly pass `--allow-smoke-1-contract`
+- Run 1-contract smoke unless you explicitly pass `--allow-smoke-1-contract` (undersize-to-fit is unlocked; smoke is not)
 - Run Cloud agent / CI with live keys (they must stay empty)

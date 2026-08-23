@@ -5,7 +5,7 @@ No native HMAC client. **Withdraw never.** No other strategies.
 
 Deposit cleared (2026-08-23): MEXC reported **equity=$1076.30 / avail=$1076.30 / flat**.
 **Live entries UNLOCKED** when `fetch_balance` equity ≥ **$1000**. Size off the live balance (do not hard-code $1076.30).
-Still: `ccxt.mexc` only · H8b `signal_15m_maker` · **2%** · lev **≤3×** · fees 6/8 · daily **−3%** · max **1/UTC day**. No smoke / no margin-cap unless Pedro asks. Cloud has no keys.
+Still: `ccxt.mexc` only · H8b `signal_15m_maker` · **prefer full 2%** · lev **≤3×** · fees 6/8 · daily **−3%** · max **1/UTC day**. Pedro unlocked **undersize-to-fit** when full 2% margin does not fit avail (effective risk &lt;2%). No 1-contract smoke unless Pedro asks. Cloud has no keys.
 
 ## Locked identity
 
@@ -15,7 +15,7 @@ Still: `ccxt.mexc` only · H8b `signal_15m_maker` · **2%** · lev **≤3×** ·
 | Strategy | `h8b_fib_15m` / `signal_15m_maker` |
 | Symbol | BTCUSDT (`BTC/USDT:USDT`) |
 | Fees (sizing / BE) | maker **0.06%** (unverified tip) / taker **0.08%** (fill-verified) |
-| Risk | **2% of live equity** (stop + maker-in + taker-out) |
+| Risk | **2% of live equity** preferred (stop + maker-in + taker-out). Undersize-to-fit if that margin &gt; avail → effective risk **&lt;2%**. Never lev&gt;3×. |
 | Leverage | **≤ 3× isolated** |
 | Stop | fib786, skip if &lt; **0.4%** |
 | Target | **+2.5R** · BE+fees at **+1R** · time-stop **90m** |
@@ -34,11 +34,13 @@ margin   = notional / min(leverage, 3)
 
 - If live equity ≥ **$1000** → account unlocked; `can_enter=true` · `reason=armed_awaiting_signal` (deposit cleared at $1076.30).
 - If live equity &lt; **$1000** → **skip**, `status=defer_until_topup` (watch/arm still OK).
-- If a pending setup’s `required_margin_for_2pct > available` **or** stop &lt; 0.4% → skip **that signal** (`skip_insufficient_margin` / `stop_too_tight`). Do **not** flip the account to `defer_until_topup`.
+- If a pending setup’s `required_margin_for_2pct > available` → **size down** to max notional that fits `available` at lev≤3× (`sized_to_avail_margin`, `risk_pct_effective` &lt; 0.02). Prefer full 2% when margin allows. Do **not** skip forever and do **not** flip the account to `defer_until_topup`.
+- If even **min venue size** (1 contract / ~$7.7 notional) cannot fit avail → skip that signal (`skip_insufficient_margin`). Not smoke.
+- If stop &lt; 0.4% → skip that signal (`stop_too_tight`).
 - **Never** use `(2% / min_stop_0.4%) / 3× = 1.667× equity` as a global margin floor — that is always &gt; avail at lev≤3× and blocks live forever.
 - `computed_book` uses **live** `fetch_balance` equity, never a hardcoded $76.
-- **Never** margin-cap / 1.2% undersize. Size off **live** `fetch_balance`.
-- Exchange min notional/margin: **skip** (do not force). 1-contract only with the explicit smoke flag, and only if that 1 contract is still ≤2% risk.
+- Size off **live** `fetch_balance`. Live place / fill receipts expose **size** (contracts) + **notional** + **risk_pct_effective**.
+- 1-contract smoke only with the explicit flag, and only if that 1 contract is still ≤2% risk.
 
 ## Kill switches
 

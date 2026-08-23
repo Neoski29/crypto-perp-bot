@@ -2,8 +2,8 @@
 
 Watch/arm is allowed without keys. create_order only when:
 - --live-orders (or EXECUTION_MODE=live with keys)
-- evaluate_live_entry approves full 2% size
-- never withdraw, never other strategies, never margin-cap downsize
+- evaluate_live_entry approves full 2% or undersize-to-fit (avail @ lev≤3×)
+- never withdraw, never other strategies, never lev>3× / 1-contract smoke
 """
 
 from __future__ import annotations
@@ -29,7 +29,9 @@ from crypto_perp_bot.live.caps import (
     LIVE_MAX_LEVERAGE,
     LIVE_MAX_SPREAD_BPS,
     LIVE_MIN_EQUITY_TO_ENTER,
+    MIN_1_CONTRACT_NOTIONAL_USD,
     LIVE_RISK_PCT,
+    effective_risk_pct,
     LIVE_SIGNAL,
     LIVE_STRATEGY_ID,
     LIVE_SYMBOL,
@@ -119,6 +121,7 @@ class H8bLiveSession:
         self.last_bar_ts: Optional[str] = None
         self.last_step_at: Optional[str] = None
         self.last_gate: Optional[dict[str, Any]] = None
+        self.last_place_receipt: Optional[dict[str, Any]] = None
         self.last_action = ""
         self.loop_running = False
         self.want_running = False
@@ -153,6 +156,10 @@ class H8bLiveSession:
         self.pause_kind = str(state.get("pause_kind") or "")
         self.working_order_id = state.get("working_order_id")
         self.live_entries_today = int(state.get("live_entries_today") or 0)
+        lg = state.get("last_gate")
+        self.last_gate = lg if isinstance(lg, dict) else None
+        lp = state.get("last_place_receipt")
+        self.last_place_receipt = lp if isinstance(lp, dict) else None
         dse = state.get("day_start_equity")
         self.day_start_equity = float(dse) if dse is not None else None
         curve = state.get("equity_curve") or []
@@ -185,6 +192,7 @@ class H8bLiveSession:
             "h8b": self.strategy.export_state(),
             "caps": LIVE_CAPS,
             "last_gate": self.last_gate,
+            "last_place_receipt": self.last_place_receipt,
         }
         self.store.set_meta(SESSION_META_KEY, json.dumps(payload, default=str))
         self.store.set_meta("h8b_live_halted", "true" if self.kill.halted else "false")
@@ -219,8 +227,9 @@ class H8bLiveSession:
     def _start_note(self) -> str:
         if self.broker.can_place_live():
             return (
-                "H8b live armed — create_order when equity ≥ $1000 and this "
-                "setup's 2% margin fits (tight stops skip that signal). Withdraw never."
+                "H8b live armed — create_order when equity ≥ $1000. Prefer full 2%; "
+                "undersize to avail at lev≤3× if that margin does not fit. "
+                "Stop <0.4% or below min venue size still skip. Withdraw never."
             )
         return (
             "H8b live watch armed — signals + dashboard only. "
@@ -424,22 +433,77 @@ class H8bLiveSession:
             stop=stop,
             leverage=LIVE_MAX_LEVERAGE,
             allow_smoke_1_contract=self.allow_smoke_1_contract,
+            min_notional_usd=MIN_1_CONTRACT_NOTIONAL_USD,
             entries_today=self.live_entries_today,
             halted=self.kill.halted,
         )
 
+    def _size_packet(
+        self,
+        gate: EntryGateDecision,
+        *,
+        amount: float,
+        price: float,
+        entry: float,
+        stop: float,
+    ) -> dict[str, Any]:
+        """Contracts + notional + effective risk % for Trader grade packets."""
+        notional = float(amount) * float(price) if amount > 0 and price > 0 else float(
+            gate.notional_usd
+        )
+        eq = float(gate.equity or 0.0)
+        risk_eff = (
+            effective_risk_pct(
+                notional,
+                eq,
+                entry,
+                stop,
+                maker_fee=LIVE_MAKER_FEE,
+                taker_fee=LIVE_TAKER_FEE,
+            )
+            if eq > 0 and entry > 0 and stop > 0
+            else float(gate.risk_pct_effective or 0.0)
+        )
+        return {
+            "size": float(amount),
+            "contracts": float(amount),
+            "notional_usd": notional,
+            "risk_pct": LIVE_RISK_PCT,
+            "risk_pct_effective": risk_eff,
+            "size_model": gate.size_model,
+            "status": gate.status,
+            "equity": eq,
+            "leverage": gate.leverage,
+            "stop_pct": gate.stop_pct,
+        }
+
     def _place_or_log(self, pending: dict[str, Any], gate: EntryGateDecision) -> dict[str, Any]:
-        self.last_gate = gate.to_dict()
+        packet = gate.to_dict()
+        self.last_gate = packet
         side: Side = pending["side"]
         side_s = "buy" if side == Side.LONG else "sell"
         limit = float(pending["fib618"])
+        stop = float(pending.get("fib786") or 0.0)
         if not gate.approved:
             self.last_action = gate.status
-            return {"placed": False, **gate.to_dict()}
+            return {"placed": False, **packet}
         amount = self.broker.amount_from_notional(gate.notional_usd, limit)
-        if amount <= 0:
-            self.last_action = "skip_zero_amount"
-            return {"placed": False, "status": "skip_zero_amount"}
+        if amount <= 0 or amount * limit + 1e-9 < MIN_1_CONTRACT_NOTIONAL_USD:
+            self.last_action = "skip_insufficient_margin"
+            skip = {
+                **packet,
+                "approved": False,
+                "placed": False,
+                "status": "skip_insufficient_margin",
+                "reason": "min venue size cannot fit after contract rounding — skip (not smoke)",
+                "size": float(amount),
+                "contracts": float(amount),
+            }
+            self.last_gate = skip
+            return skip
+        sized = self._size_packet(gate, amount=amount, price=limit, entry=limit, stop=stop)
+        packet = {**packet, **sized}
+        self.last_gate = packet
         if not self.broker.can_place_live():
             self.last_action = "watch_dry_run_approved"
             receipt = self.broker.place_order(
@@ -449,7 +513,20 @@ class H8bLiveSession:
                 amount=amount,
                 price=limit,
             )
-            return {"placed": False, "dry_run": True, "receipt": receipt, **gate.to_dict()}
+            if isinstance(receipt, dict):
+                receipt = {**receipt, **sized}
+            self.last_place_receipt = {
+                **sized,
+                "placed": False,
+                "dry_run": True,
+                "receipt": receipt,
+            }
+            return {
+                "placed": False,
+                "dry_run": True,
+                "receipt": receipt,
+                **packet,
+            }
         raw = self.broker.create_order(
             symbol=self.symbol,
             side=side_s,
@@ -458,10 +535,18 @@ class H8bLiveSession:
             price=limit,
             leverage=LIVE_MAX_LEVERAGE,
         )
+        if isinstance(raw, dict):
+            raw = {**raw, **sized}
         self.working_order_id = str(raw.get("id") or raw.get("orderId") or "") or None
         self.live_entries_today += 1
         self.last_action = "create_order_limit"
-        return {"placed": True, "order": raw, **gate.to_dict()}
+        self.last_place_receipt = {
+            **sized,
+            "placed": True,
+            "order_id": self.working_order_id,
+            "order": raw,
+        }
+        return {"placed": True, "order": raw, **packet}
 
     def _maybe_place_from_pending(self) -> Optional[dict[str, Any]]:
         pending = self.strategy._pending.get(self.symbol)
@@ -592,6 +677,7 @@ class H8bLiveSession:
                 "halted": self.kill.halted,
                 "last_action": self.last_action,
                 "last_gate": self.last_gate,
+                "last_place_receipt": self.last_place_receipt,
                 "create_order_enabled": self.broker.can_place_live(),
             }
 
@@ -640,6 +726,10 @@ class H8bLiveSession:
             "available_margin": self.available_margin,
             "day_start_equity": self.day_start_equity,
         }
+        opens = self._annotate_size_risk(list(self._open_trades))
+        fills = [
+            self._fill_size_fields(row) for row in list(self._recent_fills)
+        ]
         return {
             "strategy": "H8b",
             "strategy_id": LIVE_STRATEGY_ID,
@@ -661,6 +751,7 @@ class H8bLiveSession:
             "last_error": self.last_error,
             "last_action": self.last_action,
             "last_gate": self.last_gate,
+            "last_place_receipt": self.last_place_receipt,
             "pending_limits": pending,
             "entries_today": int(self.live_entries_today),
             "strategy_signals_today": int(getattr(self.strategy, "_entries_today", 0)),
@@ -670,8 +761,8 @@ class H8bLiveSession:
             "account": acct,
             "equity": self.live_equity,
             "profit_today": profit_today,
-            "open_trades": list(self._open_trades),
-            "recent_fills": list(self._recent_fills),
+            "open_trades": opens,
+            "recent_fills": fills,
             "fills_total": len(self._recent_fills),
             "fills_limit": 200,
             "equity_curve": list(self.equity_curve[-200:]),
@@ -705,6 +796,37 @@ class H8bLiveSession:
             "hybrid": False,
             "withdraw": False,
         }
+
+    def _fill_size_fields(self, row: dict[str, Any]) -> dict[str, Any]:
+        item = dict(row)
+        size = item.get("size")
+        entry = item.get("entry")
+        if item.get("notional_usd") is None and size not in (None, "") and entry not in (None, ""):
+            try:
+                item["notional_usd"] = float(size) * float(entry)
+            except (TypeError, ValueError):
+                pass
+        return item
+
+    def _annotate_size_risk(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Attach last place size + effective risk to the open live book."""
+        pkt = self.last_place_receipt or {}
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            item = self._fill_size_fields(row)
+            if pkt:
+                if item.get("size") in (None, "") and pkt.get("size") is not None:
+                    item["size"] = pkt["size"]
+                if item.get("notional_usd") is None:
+                    item["notional_usd"] = pkt.get("notional_usd")
+                if item.get("risk_pct_effective") is None:
+                    item["risk_pct_effective"] = pkt.get("risk_pct_effective")
+                if item.get("risk_pct") is None:
+                    item["risk_pct"] = pkt.get("risk_pct") or LIVE_RISK_PCT
+                if item.get("size_model") is None:
+                    item["size_model"] = pkt.get("size_model")
+            out.append(item)
+        return out
 
 
 _SESSION: Optional[H8bLiveSession] = None

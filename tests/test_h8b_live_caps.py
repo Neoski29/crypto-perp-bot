@@ -1,13 +1,17 @@
-"""H8b live sizing gate — $1000 equity floor, per-signal skip, no 0.4% global defer."""
+"""H8b live sizing gate — $1000 floor, undersize-to-fit, no 0.4% global defer."""
 
 from crypto_perp_bot.live.caps import (
+    LIVE_CAPS,
     LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER,
     LIVE_MIN_EQUITY_TO_ENTER,
     LIVE_MIN_STOP_PCT,
     LIVE_RISK_PCT,
+    MIN_1_CONTRACT_NOTIONAL_USD,
     computed_book_flag,
+    effective_risk_pct,
     entry_readiness,
     evaluate_live_entry,
+    max_notional_for_avail,
     min_stop_margin_no_fee,
     required_margin_for_2pct,
     required_notional_for_2pct,
@@ -83,21 +87,32 @@ def test_equity_floor_999_still_defers():
     assert LIVE_MIN_EQUITY_TO_ENTER == 1000.0
 
 
-def test_per_signal_skip_when_2pct_margin_exceeds_available():
-    """Past $1000: a 0.4% stop that needs > avail skips THAT signal, not defer_until_topup."""
+def test_undersize_to_avail_when_2pct_margin_exceeds_available():
+    """Past $1000: 0.4% stop that needs ~$1324 vs avail ~$1076 sizes down, does not skip."""
     entry, stop = 100_000.0, 99_600.0
     eq = 1076.30
     avail = 1076.30
     req = required_margin_for_2pct(eq, entry, stop)
     assert req > avail
+    assert 1300.0 < req < 1350.0  # live ~$1324 vs ~$1076
     gate = evaluate_live_entry(
         equity=eq, available_margin=avail, entry=entry, stop=stop
     )
-    assert gate.status == "skip_insufficient_margin"
-    assert gate.approved is False
+    assert gate.approved is True
+    assert gate.status == "sized_to_avail_margin"
+    assert gate.size_model == "sized_to_avail_margin"
     assert gate.details.get("can_enter") is True
     assert gate.details.get("account_unlocked") is True
-    assert abs(gate.required_margin - req) < 1e-9
+    assert abs(gate.notional_usd - max_notional_for_avail(avail)) < 1e-9
+    assert abs(gate.required_margin - avail) < 1e-9
+    assert gate.full_2pct_margin == req
+    assert gate.risk_pct == LIVE_RISK_PCT
+    assert 0.0 < gate.risk_pct_effective < LIVE_RISK_PCT
+    assert gate.leverage <= 3.0
+    assert abs(
+        gate.risk_pct_effective
+        - effective_risk_pct(gate.notional_usd, eq, entry, stop)
+    ) < 1e-12
 
 
 def test_computed_book_uses_live_equity_not_hardcoded_76():
@@ -111,6 +126,9 @@ def test_computed_book_uses_live_equity_not_hardcoded_76():
     assert empty["min_1ctr_notional"] == 7.7
     assert empty["smoke_1_contract"] is False
     assert empty["margin_cap"] is False
+    assert empty["margin_cap_downsize"] is True
+    assert LIVE_CAPS["margin_cap_downsize"] is True
+    assert LIVE_CAPS["size_model"] == "full_2pct_prefer_undersize_to_fit"
 
     blocked = computed_book_flag(76.0, 76.0)
     assert blocked["can_enter"] is False
@@ -163,8 +181,10 @@ def test_entry_readiness_stays_open_when_pending_04pct_does_not_fit():
     )
     assert row["can_enter"] is True
     assert row["reason"] == "armed_awaiting_signal"
-    assert row["pending_skip"] == "skip_insufficient_margin"
+    assert row["pending_skip"] == "sized_to_avail_margin"
+    assert row["size_model"] == "sized_to_avail_margin"
     assert float(row["margin_need"]) > 1076.30
+    assert 0.0 < float(row["risk_pct_effective"]) < LIVE_RISK_PCT
     # Must not report the 1.667× no-fee figure as a global defer.
     assert row["reason"] != "defer_until_topup"
 
@@ -177,27 +197,54 @@ def test_full_2pct_approved_when_stop_wide_and_account_past_floor():
     )
     assert gate.approved is True
     assert gate.status == "approved"
+    assert gate.size_model == "full_2pct"
     assert gate.smoke_1_contract is False
     assert gate.notional_usd == required_notional_for_2pct(eq, entry, stop)
     assert gate.required_margin <= avail
     assert gate.details.get("can_enter") is True
-    # Must be full 2% model, not a leftover $76 size
+    # Must be full 2% model, not a leftover $76 size and not an unnecessary undersize
     assert gate.notional_usd > 200.0
+    assert abs(gate.risk_pct_effective - LIVE_RISK_PCT) < 1e-9
+    assert gate.notional_usd > max_notional_for_avail(avail) or gate.required_margin <= avail
 
 
-def test_never_downsize_to_margin_cap():
-    """If 2% does not fit, we skip — we do not return a smaller notional."""
+def test_below_floor_still_defers_does_not_undersize():
+    """Below $1000: still defer_until_topup. Undersize-to-fit is not a backdoor."""
     entry, stop = 100_000.0, 99_600.0
     gate = evaluate_live_entry(
         equity=76.0, available_margin=76.0, entry=entry, stop=stop
     )
     assert gate.approved is False
-    # A margin-cap size would be 76*3=228 notional (~1.2% risk at 0.4%).
     margin_cap_notional = 76.0 * 3.0
     assert gate.status == "defer_until_topup"
     assert abs(gate.notional_usd - required_notional_for_2pct(76.0, entry, stop)) < 1e-9
-    # Gate still reports the *full* 2% notional, not the margin-cap toy size.
     assert gate.notional_usd != margin_cap_notional
+
+
+def test_skip_when_avail_cannot_fit_min_venue_size():
+    """Unlocked account, but avail cannot hold 1 contract at 3× → skip (not smoke)."""
+    entry, stop = 100_000.0, 99_600.0
+    avail = 1.0  # 1 * 3 = $3 notional < $7.7 min 1ctr
+    assert max_notional_for_avail(avail) < MIN_1_CONTRACT_NOTIONAL_USD
+    gate = evaluate_live_entry(
+        equity=1076.30, available_margin=avail, entry=entry, stop=stop
+    )
+    assert gate.approved is False
+    assert gate.status == "skip_insufficient_margin"
+    assert gate.details.get("account_unlocked") is True
+    assert gate.smoke_1_contract is False
+
+
+def test_entry_readiness_skip_below_min_size():
+    row = entry_readiness(
+        equity=1076.30,
+        available_margin=1.0,
+        entry=100_000.0,
+        stop=99_600.0,
+    )
+    assert row["can_enter"] is True
+    assert row["pending_skip"] == "skip_insufficient_margin"
+    assert row["size_model"] == "skip_below_min_size"
 
 
 def test_smoke_1_contract_off_by_default():

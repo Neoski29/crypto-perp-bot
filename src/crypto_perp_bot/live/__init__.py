@@ -17,8 +17,10 @@ from crypto_perp_bot.live.caps import (
     LIVE_TAKER_FEE,
     EntryGateDecision,
     computed_book_flag,
+    effective_risk_pct,
     entry_readiness,
     evaluate_live_entry,
+    max_notional_for_avail,
     required_margin_for_2pct,
     required_notional_for_2pct,
 )
@@ -40,8 +42,10 @@ __all__ = [
     "LIVE_TAKER_FEE",
     "EntryGateDecision",
     "computed_book_flag",
+    "effective_risk_pct",
     "entry_readiness",
     "evaluate_live_entry",
+    "max_notional_for_avail",
     "required_margin_for_2pct",
     "required_notional_for_2pct",
 ]
