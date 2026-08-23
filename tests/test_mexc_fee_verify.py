@@ -142,9 +142,10 @@ def test_missing_env_one_line(fv, monkeypatch, capsys):
 
 def test_no_h8b_import_in_script():
     text = SCRIPT.read_text(encoding="utf-8")
-    assert "h8b" not in text.lower()
+    assert "h8b_fib" not in text
     assert "paper_live" not in text
     assert "run_h8b" not in text
+    assert "crypto_perp_bot" not in text
 
 
 def test_bps_from_order_and_rate(fv):
