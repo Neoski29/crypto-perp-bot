@@ -40,6 +40,9 @@ def _snapshot() -> dict[str, Any]:
     if abs(curve[-1] - float(st["equity"])) > 1e-6:
         curve.append(float(st["equity"]))
     day_pnl = float(st["equity"]) - float(st["day_start_equity"])
+    from crypto_perp_bot.live.caps import computed_book_flag
+
+    book = computed_book_flag()
     return {
         "paper": True,
         "live_locked": True,
@@ -56,6 +59,8 @@ def _snapshot() -> dict[str, Any]:
         "mode": "paper",
         "db_path": str(bot.store.db_path),
         **extra,
+        "computed_book": book,
+        "can_enter": False,
         "live": _live_snapshot() if _INCLUDE_LIVE else None,
     }
 
@@ -258,10 +263,11 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     <div class="hint" id="liveCaps">signal_15m_maker · 2% · lev≤3× isolated · daily −3% · max 1/UTC day · equity floor $1000 · no 1-contract smoke</div>
     <div class="hint" id="liveStatus" style="margin-top:8px">ARM/WATCH OK. Live entries deferred until equity ≥ $1000 after top-up.</div>
     <div class="gate" id="liveGate">
-      <div><span class="no" id="canEnter">can_enter = false</span></div>
+      <div><span class="no" id="canEnter">can_enter = false</span> · <span class="no">BLOCKED</span></div>
       <div id="gateReason">reason = defer_until_topup</div>
-      <div id="gateNeed">margin_need ≈ — (full 2% @ 0.4% / 3×)</div>
-      <div id="gateAvail">avail = — · equity = — · floor = $1,000</div>
+      <div id="gateNeed">margin_need ≈ $127 (full 2% @ ≥0.4% / 3×)</div>
+      <div id="gateAvail">avail ≈ $76 · equity ≈ $76 · floor = $1,000</div>
+      <div id="gateSmoke">1ctr ~$7.7 venue-ok · Trader forbids smoke / margin-cap</div>
     </div>
     <div class="row">
       <button id="btnLiveArm" type="button">Arm H8b live watch</button>
@@ -415,32 +421,38 @@ async function exitOne(sym){
   tick();
 }
 function renderLive(d){
-  const live=d.live;
+  const live=d.live||{};
+  const book=d.computed_book||live.computed_book||{};
+  const ready=live.entry_readiness||{};
   const el=document.getElementById('liveStatus');
   const msg=document.getElementById('liveMsg');
-  if(!live){
-    el.textContent='Live panel idle — use perp-bot live start or dashboard --live.';
-    return;
-  }
   const acct=live.account||{};
-  const gate=live.last_gate||{};
-  const ready=live.entry_readiness||{};
-  const eq=acct.equity==null?'n/a':('$'+money(acct.equity));
-  const av=acct.available_margin==null?'n/a':('$'+money(acct.available_margin));
-  el.textContent = 'ARM/WATCH · equity '+eq+' · available '+av+' · create_order '+(live.create_order_enabled?'ON':'OFF')+
-    ' · '+(live.running?'running':'stopped')+' · '+(live.last_action||'idle');
-  const can=!!(live.can_enter||ready.can_enter);
-  const reason=ready.reason||gate.status||'defer_until_topup';
-  const need=ready.margin_need!=null?ready.margin_need:ready.margin_need_at_min_stop;
-  const avail=ready.avail!=null?ready.avail:acct.available_margin;
+  const liveEq=acct.equity;
+  const liveAv=acct.available_margin;
+  if(el){
+    el.textContent = 'ARM/WATCH OK · live equity '+(liveEq==null?'n/a (watch)':('$'+money(liveEq)))+
+      ' · avail '+(liveAv==null?'n/a':('$'+money(liveAv)))+
+      ' · create_order '+(live.create_order_enabled?'ON':'OFF')+
+      ' · '+(live.running?'running':'stopped');
+  }
+  // Until live equity ≥ $1000, pin the computed ~$76 / ~$127 BLOCKED flag.
+  const pastFloor = liveEq!=null && Number(liveEq) >= 1000;
+  const can = pastFloor && !!(live.can_enter||ready.can_enter);
+  const need = pastFloor && ready.margin_need!=null ? ready.margin_need : (book.margin_need!=null?book.margin_need:126.67);
+  const avail = pastFloor && ready.avail!=null ? ready.avail : (book.avail!=null?book.avail:76);
+  const beq = pastFloor && liveEq!=null ? liveEq : (book.equity!=null?book.equity:76);
+  const reason = pastFloor ? (ready.reason||'approved') : (book.reason||'defer_until_topup');
   document.getElementById('canEnter').className = can?'yes':'no';
-  document.getElementById('canEnter').textContent = 'can_enter = '+(can?'true':'false');
+  document.getElementById('canEnter').textContent = 'can_enter = '+(can?'true':'false')+(can?'':' · BLOCKED');
   document.getElementById('gateReason').textContent = 'reason = '+reason;
-  document.getElementById('gateNeed').textContent = 'margin_need ≈ '+(need==null?'—':('$'+money(need)))+' (full 2% @ ≥0.4% / 3×)';
-  document.getElementById('gateAvail').textContent = 'avail = '+(avail==null?'—':('$'+money(avail)))+
-    ' · equity = '+eq+' · floor = $1,000';
-  if(gate.status||ready.reason){
-    msg.textContent = (gate.reason||ready.reason||'')+(can?'':' — no smoke / no margin-cap');
+  document.getElementById('gateNeed').textContent = 'margin_need ≈ $'+money(need)+' (full 2% @ ≥0.4% / 3×)';
+  document.getElementById('gateAvail').textContent = 'avail ≈ $'+money(avail)+' · equity ≈ $'+money(beq)+' · floor = $1,000';
+  const smoke=document.getElementById('gateSmoke');
+  if(smoke){
+    smoke.textContent = '1ctr ~$'+(book.min_1ctr_notional||7.7)+' venue-ok · Trader forbids smoke / margin-cap';
+  }
+  if(msg){
+    msg.textContent = book.note||'Entries gated until equity ≥ $1000. No smoke 1-contract.';
   }
 }
 const _renderPaper = render;
@@ -509,11 +521,19 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
             return
         if path == "/api/health":
-            self._send(
-                200,
-                b'{"ok":true,"paper":true,"strategy":"H8b","live_watch":true}',
-                "application/json",
-            )
+            from crypto_perp_bot.live.caps import computed_book_flag
+
+            raw = json.dumps(
+                {
+                    "ok": True,
+                    "paper": True,
+                    "strategy": "H8b",
+                    "live_watch": True,
+                    "computed_book": computed_book_flag(),
+                },
+                default=str,
+            ).encode("utf-8")
+            self._send(200, raw, "application/json")
             return
         self._send(404, b"not found", "text/plain")
 

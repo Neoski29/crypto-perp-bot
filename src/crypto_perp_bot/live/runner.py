@@ -36,6 +36,7 @@ from crypto_perp_bot.live.caps import (
     LIVE_TIME_STOP_MINUTES,
     LIVE_TP_R,
     EntryGateDecision,
+    computed_book_flag,
     entry_readiness,
     evaluate_live_entry,
 )
@@ -612,7 +613,10 @@ class H8bLiveSession:
             "halt_reason": self.kill.halt_reason,
             "account": acct,
             "entry_readiness": ready,
-            "can_enter": bool(ready.get("can_enter")),
+            "computed_book": computed_book_flag(),
+            "can_enter": False if self.live_equity is None or (
+                self.live_equity < LIVE_MIN_EQUITY_TO_ENTER
+            ) else bool(ready.get("can_enter")),
             "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
             "caps": LIVE_CAPS,
             "fees": {

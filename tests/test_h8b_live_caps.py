@@ -89,6 +89,24 @@ def test_per_trade_defer_when_2pct_margin_exceeds_available():
     assert abs(gate.required_margin - req) < 1e-9
 
 
+def test_computed_book_flag_always_blocked():
+    from crypto_perp_bot.live.caps import computed_book_flag
+
+    flag = computed_book_flag()
+    assert flag["can_enter"] is False
+    assert flag["reason"] == "defer_until_topup"
+    assert flag["status"] == "BLOCKED"
+    assert flag["equity"] == 76.0
+    assert flag["avail"] == 76.0
+    assert abs(float(flag["margin_need"]) - 126.67) < 0.1
+    assert flag["margin_need_rounded"] == 127.0
+    assert flag["min_1ctr_notional"] == 7.7
+    assert flag["smoke_1_contract"] is False
+    assert flag["margin_cap"] is False
+    assert "BLOCKED" in flag["note"]
+    assert "7.7" in flag["note"]
+
+
 def test_entry_readiness_flag_at_76():
     """Dashboard/PR flag: can_enter=false, margin_need≈127, avail≈76."""
     row = entry_readiness(equity=76.0, available_margin=76.0)

@@ -229,6 +229,13 @@ def test_dashboard_snapshot_labels(monkeypatch):
         assert snap["strategy"] == "H8b"
         assert snap["live_locked"] is True
         assert snap["paper"] is True
+        book = snap["computed_book"]
+        assert book["can_enter"] is False
+        assert book["reason"] == "defer_until_topup"
+        assert book["status"] == "BLOCKED"
+        assert abs(float(book["margin_need"]) - 126.67) < 0.1
+        assert book["avail"] == 76.0
+        assert book["min_1ctr_notional"] == 7.7
         sess.want_running = False
         sess.stop_loop()
         reset_session_for_tests()

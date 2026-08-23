@@ -540,9 +540,17 @@ def live_status_cmd(as_json: bool) -> None:
     av = acct.get("available_margin")
     console.print(f"  live equity    : {eq if eq is not None else 'n/a (no keys / watch)'}")
     console.print(f"  available mm   : {av if av is not None else 'n/a'}")
+    book = extra.get("computed_book") or {}
     ready = extra.get("entry_readiness") or {}
     console.print(
-        f"  can_enter      : {ready.get('can_enter', False)}  "
+        f"  computed book  : can_enter={book.get('can_enter', False)}  "
+        f"reason={book.get('reason')}  "
+        f"margin_need≈{book.get('margin_need_rounded', book.get('margin_need'))}  "
+        f"avail≈{book.get('avail')}  status={book.get('status')}  "
+        f"1ctr~${book.get('min_1ctr_notional')} (smoke forbidden)"
+    )
+    console.print(
+        f"  live gate      : can_enter={ready.get('can_enter', False)}  "
         f"reason={ready.get('reason', '-')}  "
         f"margin_need≈{ready.get('margin_need')}  avail={ready.get('avail')}  "
         f"floor=${ready.get('equity_floor')}"

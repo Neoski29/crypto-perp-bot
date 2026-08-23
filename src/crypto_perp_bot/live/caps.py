@@ -44,10 +44,40 @@ LIVE_TAKER_FEE = 0.0008
 LIVE_MIN_EQUITY_TO_ENTER = 1000.0
 
 # Computed flag at ~$76: full 2% @ 0.4% / 3× needs ~$127 margin (no-fee).
-_REF_SMALL_EQUITY = 76.0
+REF_BOOK_EQUITY = 76.0
 LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER = (
-    _REF_SMALL_EQUITY * LIVE_RISK_PCT / LIVE_MIN_STOP_PCT
+    REF_BOOK_EQUITY * LIVE_RISK_PCT / LIVE_MIN_STOP_PCT
 ) / LIVE_MAX_LEVERAGE  # ≈ 126.67 USDT
+# MEXC min 1 contract is ~$7.7 notional — allowed by venue, forbidden by Trader.
+MIN_1_CONTRACT_NOTIONAL_USD = 7.7
+
+
+def computed_book_flag() -> dict[str, Any]:
+    """Always-on PR/dashboard flag for the current ~$76 book. BLOCKED."""
+    need = (REF_BOOK_EQUITY * LIVE_RISK_PCT / LIVE_MIN_STOP_PCT) / LIVE_MAX_LEVERAGE
+    return {
+        "can_enter": False,
+        "reason": "defer_until_topup",
+        "status": "BLOCKED",
+        "equity": REF_BOOK_EQUITY,
+        "avail": REF_BOOK_EQUITY,
+        "margin_need": need,
+        "margin_need_rounded": round(need, 0),
+        "min_stop_pct": LIVE_MIN_STOP_PCT,
+        "max_leverage": LIVE_MAX_LEVERAGE,
+        "risk_pct": LIVE_RISK_PCT,
+        "min_1ctr_notional": MIN_1_CONTRACT_NOTIONAL_USD,
+        "smoke_1_contract": False,
+        "margin_cap": False,
+        "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
+        "note": (
+            f"At equity~${REF_BOOK_EQUITY:.0f}, full 2% @ stop≥0.4% lev≤3× "
+            f"needs margin~${need:.0f} → BLOCKED. "
+            f"Min 1ctr notional ~${MIN_1_CONTRACT_NOTIONAL_USD} OK on venue but "
+            "Trader forbids smoke/margin-cap. "
+            f"Entries gated until equity ≥ ${LIVE_MIN_EQUITY_TO_ENTER:.0f}."
+        ),
+    }
 
 
 LIVE_CAPS: dict[str, Any] = {
@@ -78,6 +108,7 @@ LIVE_CAPS: dict[str, Any] = {
     "margin_cap_downsize": False,
     "smoke_1_contract": False,
     "assume_topup_usdt": None,
+    "computed_book": computed_book_flag(),
 }
 
 
