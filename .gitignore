@@ -52,3 +52,10 @@ data/reports/*
 !data/reports/h8b_fib_5m_6perday.json
 !data/reports/h8b_fib_5m_6perday.md
 !data/reports/h8b_fib_5m_summary.md
+!data/reports/h8b_fib_5m_C_lb12.json
+!data/reports/h8b_fib_5m_C_lb12.md
+!data/reports/h8b_fib_5m_C_lb18.json
+!data/reports/h8b_fib_5m_C_lb18.md
+!data/reports/h8b_fib_5m_C_lb24.json
+!data/reports/h8b_fib_5m_C_lb24.md
+!data/reports/h8b_fib_5m_C_summary.md

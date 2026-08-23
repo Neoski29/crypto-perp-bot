@@ -1,9 +1,11 @@
 """
 H8b — BTCUSDT 5m fib-hold maker reclaim (cloned from 15m; signal TF = 5m).
 
-5m signals from UTC-aligned closed 5m bars. Swing = last 48×5m BEFORE
-the signal; LIMIT @ fib618 maker; stop fib786; TP +2.5R; BE+fees at +1R;
-time-stop 90m. Hybrid OFF. Paper intents only — never places live orders.
+5m signals from UTC-aligned closed 5m bars. Swing = last N×5m BEFORE
+the signal (A/B default N=48; C sweep N=12/18/24). LIMIT @ fib618 maker;
+stop fib786; TP +2.5R; BE+fees at +1R. Hybrid OFF.
+C: London+NY session [07:00, 20:00) UTC, max 6 entries/UTC day, time-stop 60m.
+Paper intents only — never places live orders.
 """
 
 from __future__ import annotations
@@ -29,7 +31,6 @@ from crypto_perp_bot.strategy_adapter.h8b_fib_15m import (
     MIN_STOP_PCT,
     RT_FEE_FLOOR,
     SYMBOL,
-    TIME_STOP_5M_BARS,
     TIME_STOP_MINUTES,
     TP_R,
     edge_below_fee_floor,
@@ -46,6 +47,13 @@ from crypto_perp_bot.strategy_adapter.vwap_funding import be_plus_fees_stop, cla
 
 SWING_BARS_5M = 48
 MAX_ENTRIES_PER_DAY = 1
+# London cash open (07:00 UTC / GMT winter) → NY cash close (20:00 UTC / EDT).
+# Inclusive start, exclusive end: last in-session 5m open is 19:55 UTC.
+SESSION_START_HOUR_UTC = 7
+SESSION_END_HOUR_UTC = 20
+C_TIME_STOP_MINUTES = 60  # 45–60m band; 60m unless 45m is specified elsewhere
+C_MAX_ENTRIES_PER_DAY = 6
+C_LOOKBACKS = (12, 18, 24)
 
 
 def _as_utc(ts: datetime) -> datetime:
@@ -64,10 +72,22 @@ def is_5m_bar_close(ts: datetime) -> bool:
     return t.minute % 5 == 0 and t.second == 0
 
 
-def swing_window_5m(bars_5m: Sequence[Candle]) -> list[Candle]:
-    """Last 48 closed 5m bars BEFORE the signal (signal = last bar)."""
+def in_london_ny_session(
+    ts: datetime,
+    *,
+    start_hour: int = SESSION_START_HOUR_UTC,
+    end_hour: int = SESSION_END_HOUR_UTC,
+) -> bool:
+    """True if UTC clock is in [start_hour, end_hour) — London open→NY close."""
+    t = _as_utc(ts)
+    minutes = t.hour * 60 + t.minute
+    return int(start_hour) * 60 <= minutes < int(end_hour) * 60
+
+
+def swing_window_5m(bars_5m: Sequence[Candle], n: int = SWING_BARS_5M) -> list[Candle]:
+    """Last n closed 5m bars BEFORE the signal (signal = last bar)."""
     prior = list(bars_5m)[:-1]
-    return prior[-SWING_BARS_5M:]
+    return prior[-int(n) :]
 
 
 class H8bFib5m(StrategyAdapter):
@@ -91,6 +111,10 @@ class H8bFib5m(StrategyAdapter):
         rt_fee_floor: float = RT_FEE_FLOOR,
         time_stop_minutes: int = TIME_STOP_MINUTES,
         max_entries_per_day: int = MAX_ENTRIES_PER_DAY,
+        swing_bars: int = SWING_BARS_5M,
+        session_filter: bool = False,
+        session_start_hour_utc: int = SESSION_START_HOUR_UTC,
+        session_end_hour_utc: int = SESSION_END_HOUR_UTC,
     ) -> None:
         self.size_usd = float(size_usd)
         self.leverage = float(leverage)
@@ -104,10 +128,27 @@ class H8bFib5m(StrategyAdapter):
         self.rt_fee_floor = float(rt_fee_floor)
         self.time_stop_minutes = int(time_stop_minutes)
         self.max_entries_per_day = int(max_entries_per_day)
+        self.swing_bars = max(2, int(swing_bars))
+        self.session_filter = bool(session_filter)
+        self.session_start_hour_utc = int(session_start_hour_utc)
+        self.session_end_hour_utc = int(session_end_hour_utc)
         self._live: dict[str, dict[str, Any]] = {}
         self._pending: dict[str, dict[str, Any]] = {}
         self._entries_today = 0
         self._entries_day: Optional[date] = None
+
+    @property
+    def time_stop_bars(self) -> int:
+        return max(1, int(self.time_stop_minutes) // 5)
+
+    def _in_session(self, ts: datetime) -> bool:
+        if not self.session_filter:
+            return True
+        return in_london_ny_session(
+            ts,
+            start_hour=self.session_start_hour_utc,
+            end_hour=self.session_end_hour_utc,
+        )
 
     def export_state(self) -> dict[str, Any]:
         pending: dict[str, Any] = {}
@@ -200,7 +241,7 @@ class H8bFib5m(StrategyAdapter):
         if symbol.upper().replace("_", "") != SYMBOL:
             return []
         candles_5m = list(candles)
-        if len(candles_5m) < SWING_BARS_5M + 1:
+        if len(candles_5m) < self.swing_bars + 1:
             return []
 
         now = _as_utc(clock or book.ts or candles_5m[-1].ts)
@@ -220,6 +261,10 @@ class H8bFib5m(StrategyAdapter):
             )
 
         self._live.pop(symbol, None)
+
+        if not self._in_session(bar_ts):
+            self._pending.pop(symbol, None)
+            return []
 
         pending_intents = self._maybe_fill_pending(
             symbol=symbol,
@@ -242,8 +287,8 @@ class H8bFib5m(StrategyAdapter):
             return []
 
         signal = bar
-        window = swing_window_5m(candles_5m)
-        if len(window) < SWING_BARS_5M:
+        window = swing_window_5m(candles_5m, self.swing_bars)
+        if len(window) < self.swing_bars:
             return []
         sw = swing_high_low(window)
         if sw is None:
@@ -464,8 +509,8 @@ class H8bFib5m(StrategyAdapter):
                     age_min = (now - datetime.fromisoformat(str(opened_ts))).total_seconds() / 60.0
                 except ValueError:
                     age_min = 0.0
-            if age_min >= self.time_stop_minutes or int(live["bars_open"]) >= TIME_STOP_5M_BARS:
-                reason = "time_stop_90m"
+            if age_min >= self.time_stop_minutes or int(live["bars_open"]) >= self.time_stop_bars:
+                reason = f"time_stop_{self.time_stop_minutes}m"
 
         if reason is None:
             return []
@@ -498,6 +543,12 @@ class H8bFib5m(StrategyAdapter):
 __all__ = [
     "H8bFib5m",
     "SWING_BARS_5M",
+    "C_LOOKBACKS",
+    "C_TIME_STOP_MINUTES",
+    "C_MAX_ENTRIES_PER_DAY",
+    "SESSION_START_HOUR_UTC",
+    "SESSION_END_HOUR_UTC",
     "is_5m_bar_close",
+    "in_london_ny_session",
     "swing_window_5m",
 ]
