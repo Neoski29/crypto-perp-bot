@@ -21,6 +21,17 @@ Pause stops new entries; **Exit** closes paper trades only. Transfer-to-wallet s
 
 Rules: `docs/H8b-BTCUSDT-15m-fib-maker-reclaim.md`. Same command after a Mac reboot resumes the paper book from SQLite.
 
+### Mac SSL (`CERTIFICATE_VERIFY_FAILED`)
+
+The dashboard public 5m client uses **certifi** automatically (`pip install -e .` is enough). If a python.org / Homebrew Python still fails issuer checks:
+
+- python.org installer: run `Install Certificates.command` in `/Applications/Python 3.x/`
+- or one-liner in the same venv, then restart the dashboard:
+
+```bash
+export SSL_CERT_FILE="$(python3 -c 'import certifi; print(certifi.where())')"
+```
+
 ## Stretch metrics vs risk
 
 The 20%/week scoreboard target is **metrics only**. Sharpe, drawdown limits, and kill switches are **never** loosened to chase returns. The learning loop **rejects** any update that would weaken risk.

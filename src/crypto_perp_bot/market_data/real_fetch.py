@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from crypto_perp_bot.market_data.http import public_ssl_context
+
 MEXC_BASE = "https://api.mexc.com"
 BINANCE_FAPI = "https://fapi.binance.com"
 USER_AGENT = "crypto-perp-bot/0.1 (paper-harness; public market data)"
@@ -34,7 +36,9 @@ def from_mexc_symbol(symbol: str) -> str:
 
 def _http_get_json(url: str, timeout: float = 30.0) -> Any:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(
+        req, timeout=timeout, context=public_ssl_context()
+    ) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
