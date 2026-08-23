@@ -866,16 +866,23 @@ class PerpBot:
                 "vwap_trend_hold",
                 "h8b_fib_15m",
                 "h8b_fib_5m",
+                "sweep_reclaim_5m",
             ):
                 _kw["risk_pct"] = 0.02
-            if strategy_name in ("h8b_fib_15m", "h8b_fib_5m"):
-                from crypto_perp_bot.strategy_adapter.h8b_fib_15m import (
-                    H8B_MAKER_FEE,
-                    H8B_TAKER_FEE,
-                )
+            if strategy_name in ("h8b_fib_15m", "h8b_fib_5m", "sweep_reclaim_5m"):
+                if strategy_name == "sweep_reclaim_5m":
+                    from crypto_perp_bot.strategy_adapter.sweep_reclaim_5m import (
+                        SWEEP_MAKER_FEE as _MAKER_FEE,
+                        SWEEP_TAKER_FEE as _TAKER_FEE,
+                    )
+                else:
+                    from crypto_perp_bot.strategy_adapter.h8b_fib_15m import (
+                        H8B_MAKER_FEE as _MAKER_FEE,
+                        H8B_TAKER_FEE as _TAKER_FEE,
+                    )
 
-                _kw["maker_fee"] = H8B_MAKER_FEE
-                _kw["taker_fee"] = H8B_TAKER_FEE
+                _kw["maker_fee"] = _MAKER_FEE
+                _kw["taker_fee"] = _TAKER_FEE
                 _kw["allow_hybrid_add"] = False
                 if max_entries_per_day is not None:
                     _kw["max_entries_per_day"] = int(max_entries_per_day)
@@ -892,24 +899,32 @@ class PerpBot:
             self.strategy = build_strategy(strategy_name, **_kw)
         strat_name = getattr(self.strategy, "name", "unknown")
         is_h8b = strat_name in ("h8b_fib_15m", "h8b_fib_5m")
-        if is_h8b:
-            from crypto_perp_bot.strategy_adapter.h8b_fib_15m import (
-                H8B_MAKER_FEE,
-                H8B_TAKER_FEE,
-            )
+        is_sweep = strat_name == "sweep_reclaim_5m"
+        is_maker_reclaim = is_h8b or is_sweep
+        if is_maker_reclaim:
+            if is_sweep:
+                from crypto_perp_bot.strategy_adapter.sweep_reclaim_5m import (
+                    SWEEP_MAKER_FEE as _MAKER_FEE,
+                    SWEEP_TAKER_FEE as _TAKER_FEE,
+                )
+            else:
+                from crypto_perp_bot.strategy_adapter.h8b_fib_15m import (
+                    H8B_MAKER_FEE as _MAKER_FEE,
+                    H8B_TAKER_FEE as _TAKER_FEE,
+                )
 
             self.settings = self.settings.model_copy(
                 update={
                     "max_risk_pct": 0.02,
-                    "maker_fee": H8B_MAKER_FEE,
-                    "taker_fee": H8B_TAKER_FEE,
+                    "maker_fee": _MAKER_FEE,
+                    "taker_fee": _TAKER_FEE,
                 }
             )
             self.risk.max_risk_pct = 0.02
-            self.risk.maker_fee = H8B_MAKER_FEE
-            self.risk.taker_fee = H8B_TAKER_FEE
+            self.risk.maker_fee = _MAKER_FEE
+            self.risk.taker_fee = _TAKER_FEE
             self.matcher = PaperMatcher(
-                self.risk, maker_fee=H8B_MAKER_FEE, taker_fee=H8B_TAKER_FEE
+                self.risk, maker_fee=_MAKER_FEE, taker_fee=_TAKER_FEE
             )
             if max_entries_per_day is not None and hasattr(
                 self.strategy, "max_entries_per_day"
@@ -967,6 +982,7 @@ class PerpBot:
                 "vwap_trend_hold",
                 "h8b_fib_15m",
                 "h8b_fib_5m",
+                "sweep_reclaim_5m",
             )
         hybrid_add = bool(hybrid_add)
         if hasattr(self.strategy, "allow_hybrid_add"):
@@ -1009,6 +1025,8 @@ class PerpBot:
             lb = 400
         elif is_h8b and strat_name == "h8b_fib_5m":
             lb = max(80, int(getattr(self.strategy, "swing_bars", 48)) + 16)
+        elif is_sweep:
+            lb = max(80, int(getattr(self.strategy, "swing_bars", 24)) + 16)
         elif is_h8b:
             lb = 300
         else:
@@ -1379,10 +1397,10 @@ class PerpBot:
                 ordered = list(dict.fromkeys(open_syms + universe))
 
                 for sym in ordered:
-                    if is_h8b:
+                    if is_maker_reclaim:
                         hist_n = (
                             max(80, int(getattr(self.strategy, "swing_bars", 48)) + 8)
-                            if strat_name == "h8b_fib_5m"
+                            if strat_name in ("h8b_fib_5m", "sweep_reclaim_5m")
                             else 300
                         )
                         c5 = feed._history_to(sym, feed.idx, hist_n)
@@ -1737,7 +1755,7 @@ class PerpBot:
             "no_lookahead": True,
             "live_locked": True,
         }
-        if lean_gate or is_h8b:
+        if lean_gate or is_maker_reclaim:
             from crypto_perp_bot.metrics.lean_gate import evaluate_lean_gate
 
             report["lean_gate"] = evaluate_lean_gate(
@@ -1764,6 +1782,7 @@ class PerpBot:
                 "vwap_trend_hold",
                 "h8b_fib_5m",
                 "h8b_fib_15m",
+                "sweep_reclaim_5m",
             )
             else f"real_paper_{int(days)}d"
         )

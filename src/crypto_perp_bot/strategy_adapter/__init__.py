@@ -11,6 +11,7 @@ from .orb_utc_1h import OrbUtc1h
 from .vwap_trend_hold import VwapTrendHold
 from .h8b_fib_15m import H8bFib15m
 from .h8b_fib_5m import H8bFib5m
+from .sweep_reclaim_5m import SweepReclaim5m
 from .funding_extreme_fade import FundingExtremeFade
 from .placeholder import PlaceholderMomentumStrategy
 from .vwap_funding import (
@@ -35,6 +36,7 @@ STRATEGIES = {
     VwapTrendHold.name: VwapTrendHold,
     H8bFib15m.name: H8bFib15m,
     H8bFib5m.name: H8bFib5m,
+    SweepReclaim5m.name: SweepReclaim5m,
     PlaceholderMomentumStrategy.name: PlaceholderMomentumStrategy,
 }
 
@@ -135,7 +137,7 @@ def build_strategy(name: str, **kwargs):
             "risk_pct",
         }
         kwargs = {k: v for k, v in kwargs.items() if k in allowed}
-    elif cls is H8bFib15m or cls is H8bFib5m:
+    elif cls is H8bFib15m or cls is H8bFib5m or cls is SweepReclaim5m:
         allowed = {
             "leverage",
             "taker_fee",
@@ -171,6 +173,7 @@ __all__ = [
     "VwapTrendHold",
     "H8bFib15m",
     "H8bFib5m",
+    "SweepReclaim5m",
     "STRATEGIES",
     "build_strategy",
     "be_plus_fees_stop",
