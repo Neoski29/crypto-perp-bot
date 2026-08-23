@@ -15,6 +15,7 @@ class FillPlan:
     price: float
     is_maker: bool
     reason: str
+    filled: bool = True
 
 
 def plan_limit_mid_fill(
@@ -24,14 +25,17 @@ def plan_limit_mid_fill(
     *,
     want_maker: bool,
     prev_close: Optional[float] = None,
+    limit_price: Optional[float] = None,
+    require_touch: bool = False,
 ) -> FillPlan:
     """
-    Maker on limit mid when is_maker=True.
+    Maker on limit (mid unless `limit_price` is set) when is_maker=True.
     If bar gaps through the limit → taker at worse side + 1 bp slippage.
+    When require_touch=True (H8b live paper), an untouched limit stays unfilled.
     """
     mid = book.mid
     if mid <= 0:
-        return FillPlan(price=0.0, is_maker=False, reason="invalid_mid")
+        return FillPlan(price=0.0, is_maker=False, reason="invalid_mid", filled=False)
 
     if not want_maker:
         if side == Side.LONG:
@@ -40,7 +44,7 @@ def plan_limit_mid_fill(
             px = book.bid * (1.0 - SLIPPAGE_BP)
         return FillPlan(price=px, is_maker=False, reason="taker_cross")
 
-    limit = mid
+    limit = float(limit_price) if limit_price and float(limit_price) > 0 else mid
     gapped = False
     if candle is not None and prev_close is not None and prev_close > 0:
         # Classic gap-through: prior close on one side of limit, open already past it
@@ -59,13 +63,20 @@ def plan_limit_mid_fill(
         return FillPlan(price=px, is_maker=False, reason="gap_through_taker")
 
     if candle is None:
-        return FillPlan(price=limit, is_maker=True, reason="maker_mid")
+        reason = "maker_limit" if limit_price else "maker_mid"
+        return FillPlan(price=limit, is_maker=True, reason=reason)
 
     touched = candle.low <= limit <= candle.high
     if touched:
-        return FillPlan(price=limit, is_maker=True, reason="maker_mid")
+        reason = "maker_limit" if limit_price else "maker_mid"
+        return FillPlan(price=limit, is_maker=True, reason=reason)
 
-    # Limit never traded — still fill as taker at worse side (harness decides at close)
+    if require_touch or limit_price:
+        return FillPlan(
+            price=0.0, is_maker=False, reason="limit_not_touched", filled=False
+        )
+
+    # Legacy harness: limit never traded — still fill as taker at worse side
     if side == Side.LONG:
         px = book.ask * (1.0 + SLIPPAGE_BP)
     else:

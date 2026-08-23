@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from crypto_perp_bot.market_data.http import public_ssl_context
 from crypto_perp_bot.models import Candle
 
 USER_AGENT = "crypto-perp-bot-paper/0.1 (+public-market-data)"
@@ -34,7 +35,9 @@ def _http_get_json(url: str, timeout: float = 30.0, *, retries: int = 8) -> Any:
             url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(
+                req, timeout=timeout, context=public_ssl_context()
+            ) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             last_err = exc

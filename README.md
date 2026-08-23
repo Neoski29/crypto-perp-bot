@@ -4,15 +4,33 @@ Paper-first **USDT-M perpetual** daytrading/scalping bot.
 **No live order placement.** Live MEXC is stubbed until paper gate + human sign-off.
 
 
-## Paper watch UI (Mac)
+## Paper watch UI (Mac) — H8b live paper
+
+Multi-day **H8b** paper on **BTCUSDT** (public 5m → signals → **simulated fills**).
+**LIVE LOCKED** — no real MEXC / Binance orders, no wallet transfer.
 
 1. `git clone https://github.com/Neoski29/crypto-perp-bot.git && cd crypto-perp-bot`
 2. `python3 -m venv .venv && source .venv/bin/activate`
 3. `pip install -e .`
 4. `perp-bot dashboard` → opens **http://127.0.0.1:8787**
+5. Tap **Start H8b paper**. Leave the window open (or restart later — positions / pause persist).
 
-One screen: big **Account value** + **Profit today**, **PAPER** / **LIVE LOCKED**, open trades, recent fills.
-If empty, tap **Start demo paper**. No live trading.
+One screen: **H8b** / **PAPER** / **LIVE LOCKED**, account value, profit today, open trades, pending fib618 limit, recent fills.
+Venue is labeled (Binance USDM `BTCUSDT.P` public 5m, or OKX if Binance is blocked).
+Pause stops new entries; **Exit** closes paper trades only. Transfer-to-wallet stays disabled.
+
+Rules: `docs/H8b-BTCUSDT-15m-fib-maker-reclaim.md`. Same command after a Mac reboot resumes the paper book from SQLite.
+
+### Mac SSL (`CERTIFICATE_VERIFY_FAILED`)
+
+The dashboard public 5m client uses **certifi** automatically (`pip install -e .` is enough). If a python.org / Homebrew Python still fails issuer checks:
+
+- python.org installer: run `Install Certificates.command` in `/Applications/Python 3.x/`
+- or one-liner in the same venv, then restart the dashboard:
+
+```bash
+export SSL_CERT_FILE="$(python3 -c 'import certifi; print(certifi.where())')"
+```
 
 ## Stretch metrics vs risk
 
@@ -174,7 +192,7 @@ python -m crypto_perp_bot.cli.main status --json-out
 
 ## Default strategy
 
-Paper default is **`vwap_funding_ab`** (`VwapFundingStrategy`): Setup A (5m VWAP reclaim) and Setup B (funding fade), with OI traps, ATR stops/trail meta, and maker-preferring intents. `PlaceholderMomentumStrategy` remains importable for smoke. Live orders stay disabled.
+Dashboard **Start** runs **H8b** (`h8b_fib_15m`) on BTCUSDT live paper (15m fib-hold maker reclaim). CLI `paper-run` / random-walk smoke still default to **`vwap_funding_ab`**. Live orders stay disabled.
 
 ## Architecture
 

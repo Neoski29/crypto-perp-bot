@@ -80,6 +80,7 @@ class TradeIntent:
     leverage: float = 3.0
     take_profit: Optional[float] = None
     is_maker: bool = False
+    limit_price: Optional[float] = None  # resting LIMIT; None → mid (legacy)
     expected_edge_bps: float = 0.0
     meta: dict[str, Any] = field(default_factory=dict)
     intent_id: str = field(default_factory=lambda: str(uuid4()))
