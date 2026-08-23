@@ -9,6 +9,7 @@ primary_region = "yyz"
 
 [env]
   REQUIRE_DASHBOARD_TOKEN = "1"
+  DASHBOARD_LIVE_ONLY = "1"
   DB_PATH = "/data/bot.db"
 
 [http_service]

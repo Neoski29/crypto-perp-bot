@@ -1,4 +1,4 @@
-"""H8b dashboard — paper + live watch (create_order gated). VPS requires token."""
+"""H8b dashboard — paper + live. VPS live-only when DASHBOARD_LIVE_ONLY=1."""
 
 from crypto_perp_bot.dashboard.server import run_dashboard
 

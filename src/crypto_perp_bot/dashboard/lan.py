@@ -64,6 +64,12 @@ def require_dashboard_token() -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
+def dashboard_live_only() -> bool:
+    """VPS / phone URL: live-only page (no paper chrome). Mac leaves this unset."""
+    raw = (os.environ.get("DASHBOARD_LIVE_ONLY") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
 def assert_dashboard_token() -> None:
     """VPS compose sets REQUIRE_DASHBOARD_TOKEN=1. Mac overnight leaves it unset."""
     if require_dashboard_token() and not configured_token():

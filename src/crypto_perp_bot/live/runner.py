@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -127,6 +128,10 @@ class H8bLiveSession:
         self.working_order_id: Optional[str] = None
         self.live_equity: Optional[float] = None
         self.available_margin: Optional[float] = None
+        self.equity_curve: list[float] = []
+        self._open_trades: list[dict[str, Any]] = []
+        self._recent_fills: list[dict[str, Any]] = []
+        self._dash_book_at = 0.0
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -150,6 +155,8 @@ class H8bLiveSession:
         self.live_entries_today = int(state.get("live_entries_today") or 0)
         dse = state.get("day_start_equity")
         self.day_start_equity = float(dse) if dse is not None else None
+        curve = state.get("equity_curve") or []
+        self.equity_curve = [float(x) for x in curve if x is not None][-200:]
         self.strategy.import_state(state.get("h8b"))
         if self.kill.halted and not self.pause_kind:
             reason = (self.kill.halt_reason or "").lower()
@@ -169,6 +176,7 @@ class H8bLiveSession:
             "working_order_id": self.working_order_id,
             "live_entries_today": int(self.live_entries_today),
             "day_start_equity": self.day_start_equity,
+            "equity_curve": list(self.equity_curve[-200:]),
             "strategy": LIVE_STRATEGY_ID,
             "signal": LIVE_SIGNAL,
             "paper": False,
@@ -285,6 +293,47 @@ class H8bLiveSession:
         snap = self.broker.fetch_balance()
         self.live_equity = snap.equity
         self.available_margin = snap.available_margin
+        self._note_equity()
+
+    def _note_equity(self) -> None:
+        if self.live_equity is None:
+            return
+        eq = round(float(self.live_equity), 2)
+        if not self.equity_curve:
+            if self.day_start_equity is not None:
+                d0 = round(float(self.day_start_equity), 2)
+                if abs(d0 - eq) >= 0.01:
+                    self.equity_curve.append(d0)
+            self.equity_curve.append(eq)
+            return
+        if abs(self.equity_curve[-1] - eq) >= 0.01:
+            self.equity_curve.append(eq)
+            self.equity_curve = self.equity_curve[-200:]
+
+    def _refresh_dashboard_book(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and self._dash_book_at and (now - self._dash_book_at) < 8.0:
+            return
+        try:
+            self._refresh_account()
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = str(exc)
+        try:
+            self._open_trades = self.broker.open_trades_for_ui(self.symbol)
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = str(exc)
+            self._open_trades = []
+        try:
+            self._recent_fills = self.broker.recent_fills_for_ui(n=30, symbol=self.symbol)
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = str(exc)
+            self._recent_fills = []
+        self._dash_book_at = now
+
+    def dashboard_snapshot(self) -> dict[str, Any]:
+        """Snapshot for the phone page: refresh live book, then extras."""
+        self._refresh_dashboard_book()
+        return self.snapshot_extra()
 
     def _maybe_roll_utc_day(self, clock: datetime) -> None:
         day = _as_utc(clock).date()
@@ -580,6 +629,9 @@ class H8bLiveSession:
             entries_today=int(self.live_entries_today),
             dry_run=self.broker.dry_run,
         )
+        profit_today = None
+        if self.live_equity is not None and self.day_start_equity is not None:
+            profit_today = round(float(self.live_equity) - float(self.day_start_equity), 2)
         acct = {
             "equity": self.live_equity,
             "available_margin": self.available_margin,
@@ -613,6 +665,11 @@ class H8bLiveSession:
             "halted": self.kill.halted,
             "halt_reason": self.kill.halt_reason,
             "account": acct,
+            "equity": self.live_equity,
+            "profit_today": profit_today,
+            "open_trades": list(self._open_trades),
+            "recent_fills": list(self._recent_fills),
+            "equity_curve": list(self.equity_curve[-200:]),
             "entry_readiness": ready,
             "computed_book": computed_book_flag(
                 equity=self.live_equity,

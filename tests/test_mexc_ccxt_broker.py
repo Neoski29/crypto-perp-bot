@@ -47,6 +47,9 @@ class FakeExchange:
     def fetch_orders(self, symbol=None, limit=20):
         return list(self.created)
 
+    def fetch_my_trades(self, symbol=None, limit=20):
+        return list(getattr(self, "trades", []))[:limit]
+
     def set_leverage(self, lev, symbol, params=None):
         self.leverage_calls.append((lev, symbol, params))
         return {"leverage": lev}
@@ -165,6 +168,34 @@ def test_certifi_ssl_sets_env():
 
     assert os.environ.get("SSL_CERT_FILE") == ca
     assert os.environ.get("REQUESTS_CA_BUNDLE") == ca
+
+
+def test_open_trades_and_fills_for_ui():
+    ex = FakeExchange()
+    ex.positions = [
+        {
+            "symbol": "BTC/USDT:USDT",
+            "side": "long",
+            "contracts": 0.02,
+            "entryPrice": 99_000.0,
+            "unrealizedPnl": 4.0,
+        }
+    ]
+    ex.trades = [
+        {
+            "symbol": "BTC/USDT:USDT",
+            "side": "buy",
+            "datetime": "2026-08-23T11:00:00.000Z",
+            "info": {"realizedPnl": "-1.25"},
+        }
+    ]
+    br = MexcCcxtBroker(api_key="k", secret="s", dry_run=True, exchange=ex)
+    opens = br.open_trades_for_ui()
+    assert opens[0]["symbol"] == "BTCUSDT"
+    assert opens[0]["upnl"] == 4.0
+    fills = br.recent_fills_for_ui()
+    assert fills[0]["side"] == "long"
+    assert fills[0]["pnl"] == -1.25
 
 
 def test_fetch_balance_does_not_invent_topup():

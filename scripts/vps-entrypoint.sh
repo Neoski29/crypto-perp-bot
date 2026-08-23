@@ -5,6 +5,7 @@ set -euo pipefail
 cd /app
 
 export REQUIRE_DASHBOARD_TOKEN="${REQUIRE_DASHBOARD_TOKEN:-1}"
+export DASHBOARD_LIVE_ONLY="${DASHBOARD_LIVE_ONLY:-1}"
 if [[ -z "${DASHBOARD_TOKEN:-}" ]]; then
   echo "DASHBOARD_TOKEN is required on the VPS. Set it in .env — never commit the value." >&2
   echo "See docs/always-on-vps.md" >&2

@@ -1,5 +1,6 @@
 from crypto_perp_bot.dashboard.lan import (
     assert_dashboard_token,
+    dashboard_live_only,
     dashboard_urls,
     local_lan_ips,
     token_ok,
@@ -71,3 +72,10 @@ def test_assert_dashboard_token_ok_when_set(monkeypatch):
     monkeypatch.setenv("DASHBOARD_TOKEN", "secret")
     monkeypatch.setenv("REQUIRE_DASHBOARD_TOKEN", "1")
     assert_dashboard_token()
+
+
+def test_dashboard_live_only_flag(monkeypatch):
+    monkeypatch.delenv("DASHBOARD_LIVE_ONLY", raising=False)
+    assert dashboard_live_only() is False
+    monkeypatch.setenv("DASHBOARD_LIVE_ONLY", "1")
+    assert dashboard_live_only() is True
