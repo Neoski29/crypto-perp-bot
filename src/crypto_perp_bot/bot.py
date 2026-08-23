@@ -792,6 +792,9 @@ class PerpBot:
         max_entries_per_day: Optional[int] = None,
         utc_day_kill: Optional[bool] = None,
         lean_gate: Optional[bool] = None,
+        maker_fee: Optional[float] = None,
+        taker_fee: Optional[float] = None,
+        exit_slip_bp: Optional[float] = None,
     ) -> dict[str, Any]:
         """
         Real-data paper harness (USDT-M historical bars, honest fees).
@@ -869,8 +872,10 @@ class PerpBot:
                     H8B_TAKER_FEE,
                 )
 
-                _kw["maker_fee"] = H8B_MAKER_FEE
-                _kw["taker_fee"] = H8B_TAKER_FEE
+                fee_maker = float(maker_fee) if maker_fee is not None else H8B_MAKER_FEE
+                fee_taker = float(taker_fee) if taker_fee is not None else H8B_TAKER_FEE
+                _kw["maker_fee"] = fee_maker
+                _kw["taker_fee"] = fee_taker
                 _kw["allow_hybrid_add"] = False
                 if max_entries_per_day is not None:
                     _kw["max_entries_per_day"] = int(max_entries_per_day)
@@ -878,23 +883,30 @@ class PerpBot:
         strat_name = getattr(self.strategy, "name", "unknown")
         is_h8b = strat_name in ("h8b_fib_15m", "h8b_fib_5m")
         if is_h8b:
+            from crypto_perp_bot.execution.fills import SLIPPAGE_BP
             from crypto_perp_bot.strategy_adapter.h8b_fib_15m import (
                 H8B_MAKER_FEE,
                 H8B_TAKER_FEE,
             )
 
+            fee_maker = float(maker_fee) if maker_fee is not None else H8B_MAKER_FEE
+            fee_taker = float(taker_fee) if taker_fee is not None else H8B_TAKER_FEE
+            slip = float(exit_slip_bp) if exit_slip_bp is not None else SLIPPAGE_BP
             self.settings = self.settings.model_copy(
                 update={
                     "max_risk_pct": 0.02,
-                    "maker_fee": H8B_MAKER_FEE,
-                    "taker_fee": H8B_TAKER_FEE,
+                    "maker_fee": fee_maker,
+                    "taker_fee": fee_taker,
                 }
             )
             self.risk.max_risk_pct = 0.02
-            self.risk.maker_fee = H8B_MAKER_FEE
-            self.risk.taker_fee = H8B_TAKER_FEE
+            self.risk.maker_fee = fee_maker
+            self.risk.taker_fee = fee_taker
             self.matcher = PaperMatcher(
-                self.risk, maker_fee=H8B_MAKER_FEE, taker_fee=H8B_TAKER_FEE
+                self.risk,
+                maker_fee=fee_maker,
+                taker_fee=fee_taker,
+                exit_slip_bp=slip,
             )
             if max_entries_per_day is not None and hasattr(
                 self.strategy, "max_entries_per_day"
@@ -979,7 +991,7 @@ class PerpBot:
         elif is_h8b and strat_name == "h8b_fib_5m":
             lb = 80
         elif is_h8b:
-            lb = 300
+            lb = 400
         else:
             lb = 300
         feed = RealHistoricalFeed(
@@ -1628,6 +1640,9 @@ class PerpBot:
             "fees": {
                 "maker": self.settings.maker_fee,
                 "taker": self.settings.taker_fee,
+                "exit_slip_bp": getattr(self.matcher, "exit_slip_bp", 0.0),
+                "entry_taker_gap_slip_bp": 0.0001,
+                "stop_exits_force_taker": True,
             },
             "max_risk_pct": self.settings.max_risk_pct,
             "live_orders": False,
@@ -1673,8 +1688,19 @@ class PerpBot:
         report["last_trade"] = last_ts
         report["trades_per_day"] = trades_per_day
         report["funding_paid_net"] = round(funding_paid, 4)
+        from datetime import datetime as _dt, timezone as _tz2
+
+        aug14 = _dt(2026, 8, 14, 23, 59, 59, tzinfo=_tz2.utc)
+        end_ok = True
+        if end is not None:
+            if getattr(end, "tzinfo", None) is None:
+                end_cmp = end.replace(tzinfo=_tz2.utc)
+            else:
+                end_cmp = end.astimezone(_tz2.utc)
+            end_ok = end_cmp <= aug14
         report["checklist"] = {
             "window": bool(start is not None or end is not None or days),
+            "window_le_aug14": end_ok,
             "fees": True,
             "funding": True,
             "no_lookahead": True,

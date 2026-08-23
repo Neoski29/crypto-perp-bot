@@ -52,3 +52,8 @@ data/reports/*
 !data/reports/h8b_fib_5m_6perday.json
 !data/reports/h8b_fib_5m_6perday.md
 !data/reports/h8b_fib_5m_summary.md
+!data/reports/h8b_fib_15m_mexc_api_fees.json
+!data/reports/h8b_fib_15m_mexc_api_fees.md
+!data/reports/h8b_fib_15m_original_fees.json
+!data/reports/h8b_fib_15m_original_fees.md
+!data/reports/h8b_fib_15m_mexc_api_fees_summary.md
