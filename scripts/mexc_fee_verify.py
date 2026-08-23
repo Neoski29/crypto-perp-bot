@@ -5,7 +5,7 @@ Sign (OPEN-API): HMAC-SHA256(secret, accessKey + Request-Time + paramString) hex
 GET/DELETE: paramString = sorted key=value joined by & (drop nulls; snake_case query).
 POST: paramString = exact body bytes as UTF-8 (official: compact JSON, no key sort).
 Headers: ApiKey, Request-Time (ms string), Signature; Recv-Window optional, unsigned.
-Path params unsigned. Empty query/body => "". 602=form-kv; 500=body workarounds (not re-sign).
+Path params unsigned. Empty query/body => "". 602=form-kv; 500=write gate (not re-sign); 510=stop.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ VOL_CAP = 1
 LEVERAGE = 5
 OPEN_ISOLATED = 1
 SIDE_OPEN_LONG = 1
+SIDE_OPEN_SHORT = 3
 SIDE_CLOSE_LONG = 4
 TYPE_LIMIT = 1
 TYPE_MARKET = 5
@@ -39,6 +40,10 @@ HOSTS = (HOST_API, HOST_LEGACY)
 CREATE_PATHS = ("/api/v1/private/order/create", "/api/v1/private/order/submit")
 POS_MODE_HEDGE = 1
 POS_MODE_ONEWAY = 2
+# Official POST /order/create required: symbol, price, vol, side, type, openType.
+# leverage required when opening. Not request fields: ts (response only), positionType
+# (change_leverage only). reduceOnly optional, one-way only.
+OFFICIAL_CREATE_REQUIRED = ("symbol", "price", "vol", "side", "type", "openType")
 
 # POST sign/body variants for 602 "Confirming signature failed"
 POST_VARIANTS = ("json", "form")
@@ -324,6 +329,13 @@ def _is_403(payload: Any) -> bool:
     return _code(payload) == "403" or "http 403" in msg or "forbidden" in msg
 
 
+def _is_510(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    msg = str(payload.get("message") or payload.get("msg") or "").lower()
+    return _code(payload) == "510" or "too frequent" in msg or "rate" in msg and "510" in _code(payload)
+
+
 def _msg(payload: Any) -> str:
     if not isinstance(payload, dict):
         return "bad_payload"
@@ -357,6 +369,25 @@ def new_external_oid(seq: int) -> str:
     return f"fv{int(time.time() * 1000) % 10**11}{seq}"
 
 
+def official_create_body(
+    price: float, vol: int, side: int, order_type: int
+) -> dict[str, Any]:
+    """Docs-required create fields + leverage (required when opening a position)."""
+    body = {
+        "symbol": SYMBOL,
+        "price": json_num(price),
+        "vol": cap_vol(vol),
+        "leverage": LEVERAGE,
+        "side": side,
+        "type": order_type,
+        "openType": OPEN_ISOLATED,
+    }
+    missing = [k for k in OFFICIAL_CREATE_REQUIRED if k not in body]
+    if missing:
+        raise RuntimeError(f"missing_create_fields:{missing}")
+    return body
+
+
 def order_body_variants(
     price: float,
     vol: int,
@@ -365,18 +396,9 @@ def order_body_variants(
     *,
     account_pos_mode: int | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Known create-body shapes for 500 Internal error (sign already OK)."""
-    px = json_num(price)
-    qty = cap_vol(vol)
-    base: dict[str, Any] = {
-        "symbol": SYMBOL,
-        "price": px,
-        "vol": qty,
-        "leverage": LEVERAGE,
-        "side": side,
-        "type": order_type,
-        "openType": OPEN_ISOLATED,
-    }
+    """Official create body plus optional-doc workarounds. No ts / positionType on create."""
+    base = official_create_body(price, vol, side, order_type)
+    opening = side in (SIDE_OPEN_LONG, SIDE_OPEN_SHORT)
     out: list[tuple[str, dict[str, Any]]] = [
         ("base", dict(base)),
         ("price_str", {**base, "price": price_str(price)}),
@@ -407,7 +429,7 @@ def order_body_variants(
             {
                 "symbol": SYMBOL,
                 "price": price_str(price),
-                "vol": str(qty),
+                "vol": str(base["vol"]),
                 "leverage": str(LEVERAGE),
                 "side": str(side),
                 "type": str(order_type),
@@ -419,7 +441,28 @@ def order_body_variants(
             "post_only+price_str+ext",
             {**base, "type": 2, "price": price_str(price), "externalOid": new_external_oid(6)},
         ),
+        (
+            "oneway+reduceOnly_false",
+            {
+                **base,
+                "positionMode": POS_MODE_ONEWAY,
+                "reduceOnly": False,
+                "externalOid": new_external_oid(8),
+            },
+        ),
     ]
+    if opening is False:
+        out.append(
+            (
+                "oneway+reduceOnly_true",
+                {
+                    **base,
+                    "positionMode": POS_MODE_ONEWAY,
+                    "reduceOnly": True,
+                    "externalOid": new_external_oid(9),
+                },
+            )
+        )
     if account_pos_mode in (POS_MODE_HEDGE, POS_MODE_ONEWAY):
         out.insert(
             1,
@@ -481,15 +524,15 @@ def contract_meta(client: MexcFuturesClient) -> tuple[float, float]:
         else:
             row = data[0] if data else {}
     if not isinstance(row, dict):
-        return 0.0001, 0.5
+        return 0.0001, 0.1
     size = float(row.get("contractSize") or 0.0001)
-    unit = float(row.get("priceUnit") or 0.5)
+    unit = float(row.get("priceUnit") or 0.1)
     return size, unit
 
 
 def quantize_price(price: float, unit: float) -> float:
     if unit <= 0:
-        unit = 0.5
+        unit = 0.1
     stepped = round(price / unit) * unit
     text = f"{stepped:.8f}".rstrip("0").rstrip(".")
     return float(text) if text else 0.0
@@ -611,6 +654,8 @@ def place_order(
                 found = get_order_external(client, str(ext))
                 if found:
                     return {"success": True, "code": 0, "data": found}
+            if _is_510(payload):
+                return payload
             if _is_403(payload):
                 break
             if not (_is_500(payload) or _is_602(payload)):
@@ -672,10 +717,16 @@ def fee_rate(client: MexcFuturesClient) -> dict[str, Any]:
     for path in (
         "/api/v1/private/account/tiered_fee_rate/v2",
         "/api/v1/private/account/tiered_fee_rate",
+        "/api/v1/private/account/contract/fee_rate",
     ):
         payload = client.private_get(path, {"symbol": SYMBOL})
-        if _ok(payload) and isinstance(_data(payload), dict):
-            return _data(payload)
+        data = _data(payload)
+        if _ok(payload) and isinstance(data, dict):
+            return data
+        if _ok(payload) and isinstance(data, list):
+            for row in data:
+                if isinstance(row, dict) and row.get("symbol") in (SYMBOL, None, ""):
+                    return row
     return {}
 
 
@@ -683,6 +734,12 @@ def bps_from_fee_rate(row: dict[str, Any]) -> tuple[float | None, float | None, 
     maker = rate_to_bps(row.get("realMakerFee"))
     taker = rate_to_bps(row.get("realTakerFee"))
     src = "tiered_real"
+    if maker is None:
+        maker = rate_to_bps(row.get("makerFeeRate"))
+        if maker is not None:
+            src = "contract_fee_rate"
+    if taker is None:
+        taker = rate_to_bps(row.get("takerFeeRate"))
     if maker is None:
         maker = rate_to_bps(row.get("originalMakerFee"))
         src = "tiered_original"
@@ -832,8 +889,10 @@ def verify() -> str:
                 f"path={client.last_create_path.split('/')[-1]}",
                 f"var={client.last_post_variant}",
             ]
-            if _is_500(created):
-                extra.append("venue_500_not_602")
+            if _is_510(created):
+                extra.append("rate_510_stop")
+            elif _is_500(created):
+                extra.append("write_gate_500")
                 extra.append(probe_legacy_create(client, far_px))
             if rates:
                 extra.append(f"fees={r_src}")

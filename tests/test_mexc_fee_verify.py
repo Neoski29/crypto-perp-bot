@@ -275,6 +275,30 @@ def test_is_500_internal_error(fv):
     assert fv._code(payload) == "500"
 
 
+def test_official_create_body_has_docs_required_not_ts_or_position_type(fv):
+    body = fv.official_create_body(50000.1, 1, 1, 1)
+    for key in fv.OFFICIAL_CREATE_REQUIRED:
+        assert key in body
+    assert body["leverage"] == 5
+    assert "ts" not in body
+    assert "positionType" not in body
+
+
+def test_is_510_stops_retries(fv, monkeypatch):
+    seen = []
+
+    def fake_post(self, path, body, *, variant="json"):
+        seen.append(1)
+        return {"success": False, "code": 510, "message": "Requests are too frequent"}
+
+    monkeypatch.setattr(fv.MexcFuturesClient, "private_post", fake_post)
+    monkeypatch.setattr(fv, "get_order_external", lambda *_a, **_k: None)
+    client = fv.MexcFuturesClient("k", "s")
+    out = fv.create_limit(client, 50000, 1, 1)
+    assert fv._is_510(out)
+    assert len(seen) == 1
+
+
 def test_order_body_variants_include_workarounds(fv):
     labeled = fv.order_body_variants(50000.0, 1, 1, 1, account_pos_mode=2)
     names = [name for name, _ in labeled]
@@ -289,6 +313,9 @@ def test_order_body_variants_include_workarounds(fv):
     assert "externalOid" in bodies["ext_oid"]
     assert bodies["pos_hedge"]["positionMode"] == 1
     assert bodies["pos_acct+ext"]["positionMode"] == 2
+    assert bodies["oneway+reduceOnly_false"]["reduceOnly"] is False
+    assert "ts" not in bodies["base"]
+    assert "positionType" not in bodies["base"]
 
 
 def test_place_order_walks_500_then_price_str(fv, monkeypatch):
@@ -370,7 +397,7 @@ def test_verify_500_reports_fee_rate_and_legacy_403(fv, monkeypatch, capsys):
     assert rc == 1
     assert out.startswith("fee_verify maker_bps=6 taker_bps=8 method=far_cancel success=false")
     assert "create_fail:500" in out
-    assert "venue_500_not_602" in out
+    assert "write_gate_500" in out
     assert "legacy_post=403" in out
     assert "test-key-AAA" not in out
     assert "test-secret-BBB" not in out
