@@ -560,9 +560,18 @@ def live_status_cmd(as_json: bool) -> None:
         f"floor=${ready.get('equity_floor')}"
     )
     console.print(f"  last action    : {extra.get('last_action') or '-'}")
-    gate = extra.get("last_gate") or {}
+    gate = extra.get("last_gate") or extra.get("last_place_receipt") or {}
     if gate:
         console.print(f"  last gate      : {gate.get('status')} — {gate.get('reason')}")
+        if gate.get("notional_usd") or gate.get("size") is not None:
+            risk_eff = gate.get("risk_pct_effective")
+            risk_s = f"{float(risk_eff):.4%}" if risk_eff is not None else "n/a"
+            console.print(
+                f"  last size      : contracts={gate.get('size') or gate.get('contracts')}  "
+                f"notional=${gate.get('notional_usd')}  "
+                f"risk_pct_effective={risk_s}  "
+                f"model={gate.get('size_model')}"
+            )
     console.print(f"  halted         : {extra.get('halted')} ({extra.get('halt_reason') or '-'})")
     console.print("  withdraw       : NEVER")
 

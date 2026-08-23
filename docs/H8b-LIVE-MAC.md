@@ -58,7 +58,7 @@ perp-bot live start --live-orders --with-dashboard
 - **Arm H8b live watch** starts the loop if it is not already running.
 - Deposit cleared (reported **$1076.30** equity / avail, flat). Live entries unlock when `fetch_balance` equity ≥ **$1000**.
 - Dashboard `can_enter` can be **true** on the Mac runner after you pull/restart (cloud has no keys — stays watch).
-- Tight 0.4% stops can still skip **that one setup** (`skip_insufficient_margin`) if 2% margin does not fit at 3×. That is not a global `defer_until_topup`. No smoke / no margin-cap.
+- Tight 0.4% stops that need more than avail at 3× now **size down** (`sized_to_avail_margin`, effective risk &lt;2%). Skip only if stop &lt;0.4% or min venue size cannot fit. Not a global `defer_until_topup`. No 1-contract smoke.
 - Do **not** pass `--allow-smoke-1-contract` unless you explicitly ask.
 
 Watch-only (no keys / no orders):
@@ -93,7 +93,7 @@ caffeinate -dims ./scripts/run_h8b_live.sh
 perp-bot live status
 ```
 
-`can_enter` should be **true** · `reason=armed_awaiting_signal` when the Mac process sees equity ≥ $1000. `computed_book` must show that live equity (not $76). A tight 0.4% pending setup may print `pending_skip=skip_insufficient_margin` — the account stays unlocked. Cloud agents never place live orders (no secrets).
+`can_enter` should be **true** · `reason=armed_awaiting_signal` when the Mac process sees equity ≥ $1000. `computed_book` must show that live equity (not $76). A tight 0.4% pending setup that does not fit full 2% prints `sized_to_avail_margin` and will enter undersized — the account stays unlocked. Cloud agents never place live orders (no secrets).
 
 ## Sleep / reboot
 

@@ -1,15 +1,17 @@
-"""HARD CAPS for H8b live. Never downsize to a margin-cap / 1-contract toy size.
+"""HARD CAPS for H8b live. Prefer full 2%; undersize-to-fit when margin is short.
 
-Trader lock (2026-08-23, gate fix):
+Pedro GO / Trader lock (2026-08-23, undersize-to-fit):
 - Account gate: fetch_balance equity ≥ $1000 → can_enter=true.
-- Per-signal only: notional = risk$ / actual_stop_pct (+ RT fees); margin = notional/lev≤3.
-  If that setup's margin > avail OR stop < 0.4% → skip THAT signal
-  (skip_insufficient_margin / stop_too_tight). Never a global defer_until_topup
-  after the equity floor.
-- Do NOT use (2% / min_stop_0.4%) / 3× = 1.667× equity as a capital floor — that is
-  always > avail at lev≤3× and makes live entries impossible forever.
+- Per-signal: notional = risk$ / actual_stop_pct (+ RT fees); margin = notional/lev≤3.
+  Prefer full 2% when that margin ≤ avail. If required_margin_for_2pct > avail,
+  size down to max notional that fits avail at lev≤3× (isolated). Effective risk
+  is then <2%. Status sized_to_avail_margin — do not skip forever.
+- Still skip THAT signal if stop < 0.4% (stop_too_tight) or even min venue size
+  (1 contract / min notional) cannot fit avail (skip_insufficient_margin).
+  Never a global defer_until_topup after the equity floor.
+- Never lev>3×. No smoke 1-contract exception unless Pedro passes the flag.
+- Do NOT use (2% / min_stop_0.4%) / 3× = 1.667× equity as a capital floor.
 - Size off live fetch_balance. computed_book uses that equity, never a hardcoded $76.
-- 1-contract smoke is OFF unless Pedro passes --allow-smoke-1-contract.
 """
 
 from __future__ import annotations
@@ -88,19 +90,21 @@ def computed_book_flag(
         note = (
             "No live fetch_balance in this process — watch/arm only. "
             f"can_enter uses live equity ≥ ${LIVE_MIN_EQUITY_TO_ENTER:.0f}. "
-            f"Min 1ctr ~${MIN_1_CONTRACT_NOTIONAL_USD} venue-ok; Trader forbids smoke/margin-cap."
+            f"Min 1ctr ~${MIN_1_CONTRACT_NOTIONAL_USD} venue-ok; Pedro unlocked undersize-to-fit "
+            "(full 2% preferred; no 1-contract smoke)."
         )
     elif ready.get("can_enter"):
         note = (
             f"LIVE fetch_balance equity=${float(eq):.2f} ≥ ${LIVE_MIN_EQUITY_TO_ENTER:.0f} "
-            "→ can_enter=true. Per-signal: skip if that setup's 2% margin > avail or stop < 0.4%. "
-            "Do not use min-stop@0.4% as a global defer."
+            "→ can_enter=true. Prefer full 2%; if that margin > avail, size to avail at lev≤3× "
+            f"({ready.get('size_model') or 'sized_to_avail_margin'}). Skip only if stop < 0.4% "
+            "or min venue size cannot fit. Do not use min-stop@0.4% as a global defer."
         )
     else:
         note = (
             f"LIVE fetch_balance equity=${float(eq):.2f} — {ready.get('reason')}. "
             f"Equity floor ${LIVE_MIN_EQUITY_TO_ENTER:.0f}. "
-            f"Min 1ctr ~${MIN_1_CONTRACT_NOTIONAL_USD} venue-ok; Trader forbids smoke/margin-cap."
+            f"Min 1ctr ~${MIN_1_CONTRACT_NOTIONAL_USD} venue-ok; Pedro unlocked undersize-to-fit."
         )
     return {
         "can_enter": bool(ready.get("can_enter")),
@@ -116,6 +120,9 @@ def computed_book_flag(
         "min_1ctr_notional": MIN_1_CONTRACT_NOTIONAL_USD,
         "smoke_1_contract": False,
         "margin_cap": False,
+        "margin_cap_downsize": True,
+        "size_model": ready.get("size_model") or "full_2pct_prefer_undersize_to_fit",
+        "risk_pct_effective": ready.get("risk_pct_effective"),
         "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
         "account_unlocked": bool(ready.get("account_unlocked")),
         "pending_skip": ready.get("pending_skip"),
@@ -186,6 +193,50 @@ def min_stop_margin_no_fee(equity: float) -> float:
     return (float(equity) * LIVE_RISK_PCT / LIVE_MIN_STOP_PCT) / LIVE_MAX_LEVERAGE
 
 
+def stop_fee_denom(
+    entry: float,
+    stop: float,
+    *,
+    maker_fee: float = LIVE_MAKER_FEE,
+    taker_fee: float = LIVE_TAKER_FEE,
+) -> float:
+    return stop_frac(entry, stop) + round_trip_fee_frac(maker_fee, taker_fee)
+
+
+def max_notional_for_avail(
+    available_margin: float, leverage: float = LIVE_MAX_LEVERAGE
+) -> float:
+    """Largest notional that fits available isolated margin at lev≤3×. Never >3×."""
+    lev = min(float(leverage), LIVE_MAX_LEVERAGE)
+    if lev <= 0 or available_margin <= 0:
+        return 0.0
+    return float(available_margin) * lev
+
+
+def effective_risk_pct(
+    notional: float,
+    equity: float,
+    entry: float,
+    stop: float,
+    *,
+    maker_fee: float = LIVE_MAKER_FEE,
+    taker_fee: float = LIVE_TAKER_FEE,
+) -> float:
+    """Stop + RT fees as a fraction of equity for this notional. <0.02 when undersized."""
+    if equity <= 0:
+        return float("inf")
+    return float(notional) * stop_fee_denom(
+        entry, stop, maker_fee=maker_fee, taker_fee=taker_fee
+    ) / float(equity)
+
+
+def venue_min_notional_usd(min_notional_usd: float = 0.0) -> float:
+    """Exchange min notional; default 1-contract ~$7.7. Not a smoke size."""
+    if min_notional_usd > 0:
+        return float(min_notional_usd)
+    return MIN_1_CONTRACT_NOTIONAL_USD
+
+
 @dataclass
 class EntryGateDecision:
     approved: bool
@@ -198,6 +249,11 @@ class EntryGateDecision:
     leverage: float = LIVE_MAX_LEVERAGE
     stop_pct: float = 0.0
     risk_pct: float = LIVE_RISK_PCT
+    risk_pct_effective: float = 0.0
+    size_model: str = "full_2pct"
+    full_2pct_notional: float = 0.0
+    full_2pct_margin: float = 0.0
+    contracts: float = 0.0
     smoke_1_contract: bool = False
     details: dict[str, Any] = field(default_factory=dict)
 
@@ -213,6 +269,12 @@ class EntryGateDecision:
             "leverage": self.leverage,
             "stop_pct": self.stop_pct,
             "risk_pct": self.risk_pct,
+            "risk_pct_effective": self.risk_pct_effective,
+            "size_model": self.size_model,
+            "full_2pct_notional": self.full_2pct_notional,
+            "full_2pct_margin": self.full_2pct_margin,
+            "size": self.contracts,
+            "contracts": self.contracts,
             "smoke_1_contract": self.smoke_1_contract,
             "details": dict(self.details),
         }
@@ -235,7 +297,7 @@ def evaluate_live_entry(
     maker_fee: float = LIVE_MAKER_FEE,
     taker_fee: float = LIVE_TAKER_FEE,
 ) -> EntryGateDecision:
-    """Approve only a full 2% paper-model size. Per-signal skip after the $1000 floor."""
+    """Prefer full 2%; undersize to avail at lev≤3× when that margin does not fit."""
     lev = min(float(leverage), LIVE_MAX_LEVERAGE)
     sf = stop_frac(entry, stop)
     base: dict[str, Any] = {
@@ -245,6 +307,7 @@ def evaluate_live_entry(
         "topup_assumed": False,
         "can_enter": False,
         "account_unlocked": False,
+        "size_model": "full_2pct",
     }
 
     if halted:
@@ -317,7 +380,17 @@ def evaluate_live_entry(
     req_m = required_margin_for_2pct(
         eq, entry, stop, leverage=lev, maker_fee=maker_fee, taker_fee=taker_fee
     )
-    base = {**base, "margin_need": req_m, "avail": avail, "equity": eq}
+    full_risk = effective_risk_pct(
+        notional, eq, entry, stop, maker_fee=maker_fee, taker_fee=taker_fee
+    )
+    base = {
+        **base,
+        "margin_need": req_m,
+        "avail": avail,
+        "equity": eq,
+        "full_2pct_notional": notional,
+        "full_2pct_margin": req_m,
+    }
 
     # Global defer is the $1000 equity floor only. Never 0.4% worst-case × equity.
     if not unlocked:
@@ -335,25 +408,86 @@ def evaluate_live_entry(
             equity=eq,
             leverage=lev,
             stop_pct=sf,
+            risk_pct_effective=full_risk,
+            full_2pct_notional=notional,
+            full_2pct_margin=req_m,
             details=base,
         )
 
     if req_m > avail + 1e-9:
+        fit_notional = max_notional_for_avail(avail, lev)
+        fit_margin = avail
+        venue_min = venue_min_notional_usd(min_notional_usd)
+        min_m = float(min_contract_margin) if min_contract_margin > 0 else (
+            venue_min / lev if lev > 0 else float("inf")
+        )
+        if fit_notional + 1e-9 < venue_min or min_m > avail + 1e-9:
+            return EntryGateDecision(
+                False,
+                "skip_insufficient_margin",
+                (
+                    f"required_margin_for_2pct {req_m:.2f} > available {avail:.2f} "
+                    f"and min venue size (~${venue_min:.2f} notional / "
+                    f"${min_m:.2f} margin) cannot fit — skip this signal (not smoke)."
+                ),
+                notional_usd=fit_notional,
+                required_margin=req_m,
+                available_margin=avail,
+                equity=eq,
+                leverage=lev,
+                stop_pct=sf,
+                risk_pct_effective=0.0,
+                size_model="skip_below_min_size",
+                full_2pct_notional=notional,
+                full_2pct_margin=req_m,
+                details={**base, "size_model": "skip_below_min_size"},
+            )
+        fit_risk = effective_risk_pct(
+            fit_notional, eq, entry, stop, maker_fee=maker_fee, taker_fee=taker_fee
+        )
+        if fit_risk - 1e-12 > LIVE_RISK_PCT:
+            # Should be impossible at lev≤3× with fit_notional = avail*lev < full.
+            return EntryGateDecision(
+                False,
+                "skip_insufficient_margin",
+                "undersize-to-fit would exceed 2% risk — skip (never lever >3×)",
+                notional_usd=fit_notional,
+                required_margin=req_m,
+                available_margin=avail,
+                equity=eq,
+                leverage=lev,
+                stop_pct=sf,
+                risk_pct_effective=fit_risk,
+                size_model="skip_risk_cap",
+                full_2pct_notional=notional,
+                full_2pct_margin=req_m,
+                details=base,
+            )
         return EntryGateDecision(
-            False,
-            "skip_insufficient_margin",
+            True,
+            "sized_to_avail_margin",
             (
                 f"required_margin_for_2pct {req_m:.2f} > available {avail:.2f} "
-                "— skip this signal (no margin-cap / no 1.2% undersize). "
-                "Account stays unlocked; next wider setup may enter."
+                f"— sized to avail at {lev:.0f}× "
+                f"(notional {fit_notional:.2f}, risk_pct_effective {fit_risk:.4%}). "
+                "Account stays unlocked; never lev>3×."
             ),
-            notional_usd=notional,
-            required_margin=req_m,
+            notional_usd=fit_notional,
+            required_margin=fit_margin,
             available_margin=avail,
             equity=eq,
             leverage=lev,
             stop_pct=sf,
-            details=base,
+            risk_pct_effective=fit_risk,
+            size_model="sized_to_avail_margin",
+            full_2pct_notional=notional,
+            full_2pct_margin=req_m,
+            details={
+                **base,
+                "can_enter": True,
+                "size_model": "sized_to_avail_margin",
+                "risk_pct_effective": fit_risk,
+            },
         )
 
     if min_notional_usd > 0 and notional + 1e-9 < min_notional_usd:
@@ -369,6 +503,9 @@ def evaluate_live_entry(
                     equity=eq,
                     leverage=lev,
                     stop_pct=sf,
+                    risk_pct_effective=full_risk,
+                    full_2pct_notional=notional,
+                    full_2pct_margin=req_m,
                     details=base,
                 )
             if min_contract_margin > avail + 1e-9:
@@ -382,6 +519,9 @@ def evaluate_live_entry(
                     equity=eq,
                     leverage=lev,
                     stop_pct=sf,
+                    risk_pct_effective=full_risk,
+                    full_2pct_notional=notional,
+                    full_2pct_margin=req_m,
                     details=base,
                 )
             return EntryGateDecision(
@@ -394,6 +534,10 @@ def evaluate_live_entry(
                 equity=eq,
                 leverage=lev,
                 stop_pct=sf,
+                risk_pct_effective=float(one_contract_risk_pct),
+                size_model="smoke_1_contract",
+                full_2pct_notional=notional,
+                full_2pct_margin=req_m,
                 smoke_1_contract=True,
                 details=base,
             )
@@ -407,6 +551,9 @@ def evaluate_live_entry(
             equity=eq,
             leverage=lev,
             stop_pct=sf,
+            risk_pct_effective=full_risk,
+            full_2pct_notional=notional,
+            full_2pct_margin=req_m,
             details=base,
         )
 
@@ -420,7 +567,11 @@ def evaluate_live_entry(
         equity=eq,
         leverage=lev,
         stop_pct=sf,
-        details=base,
+        risk_pct_effective=full_risk,
+        size_model="full_2pct",
+        full_2pct_notional=notional,
+        full_2pct_margin=req_m,
+        details={**base, "size_model": "full_2pct", "risk_pct_effective": full_risk},
     )
 
 
@@ -438,16 +589,37 @@ def entry_readiness(
 
     can_enter=true when fetch_balance equity ≥ $1000 (deposit cleared ~$1076.30),
     unless halted or max 1/UTC day. Reason is armed_awaiting_signal.
-    A pending setup that does not fit is pending_skip=skip_insufficient_margin
-    / stop_too_tight — not defer_until_topup.
+    A pending setup that cannot even fit min venue size is
+    pending_skip=skip_insufficient_margin; a setup that fits only after
+    undersize is pending_skip=sized_to_avail_margin (will enter at <2% risk).
+    stop < 0.4% stays stop_too_tight. Never defer_until_topup after the floor.
     """
     avail = None if available_margin is None else float(available_margin)
     eq = None if equity is None else float(equity)
     setup_need = None
     setup_stop = None
+    setup_risk = None
+    setup_model = None
     if eq and entry and stop and float(entry) > 0 and float(stop) > 0:
         setup_stop = stop_frac(float(entry), float(stop))
         setup_need = required_margin_for_2pct(eq, float(entry), float(stop))
+        setup_risk = LIVE_RISK_PCT
+        setup_model = "full_2pct"
+        if avail is not None and setup_need is not None and setup_need > avail + 1e-9:
+            fit_n = max_notional_for_avail(avail)
+            if fit_n + 1e-9 < MIN_1_CONTRACT_NOTIONAL_USD:
+                setup_model = "skip_below_min_size"
+                setup_risk = 0.0
+            else:
+                setup_model = "sized_to_avail_margin"
+                setup_risk = effective_risk_pct(fit_n, eq, float(entry), float(stop))
+        elif setup_need is not None:
+            setup_risk = effective_risk_pct(
+                required_notional_for_2pct(eq, float(entry), float(stop)),
+                eq,
+                float(entry),
+                float(stop),
+            )
     row: dict[str, Any] = {
         "can_enter": False,
         "reason": "watch_only_no_balance",
@@ -460,6 +632,8 @@ def entry_readiness(
         "min_stop_pct": LIVE_MIN_STOP_PCT,
         "max_leverage": LIVE_MAX_LEVERAGE,
         "risk_pct": LIVE_RISK_PCT,
+        "risk_pct_effective": setup_risk,
+        "size_model": setup_model,
         "smoke_1_contract": False,
         "topup_assumed": False,
         "dry_run": dry_run,
@@ -481,8 +655,11 @@ def entry_readiness(
     row["reason"] = "armed_awaiting_signal"
     if setup_stop is not None and setup_stop < LIVE_MIN_STOP_PCT - 1e-12:
         row["pending_skip"] = "stop_too_tight"
-    elif setup_need is not None and avail is not None and setup_need > avail + 1e-9:
+        row["size_model"] = "stop_too_tight"
+    elif setup_model == "skip_below_min_size":
         row["pending_skip"] = "skip_insufficient_margin"
+    elif setup_model == "sized_to_avail_margin":
+        row["pending_skip"] = "sized_to_avail_margin"
     return row
 
 
@@ -510,8 +687,8 @@ LIVE_CAPS: dict[str, Any] = {
     "taker_fee_verified": True,
     "min_equity_to_enter": LIVE_MIN_EQUITY_TO_ENTER,
     "min_available_margin_to_enter": None,  # removed: 0.4% worst-case is not a capital floor
-    "size_model": "full_2pct_only",
-    "margin_cap_downsize": False,
+    "size_model": "full_2pct_prefer_undersize_to_fit",
+    "margin_cap_downsize": True,
     "smoke_1_contract": False,
     "assume_topup_usdt": None,
     "computed_book": computed_book_flag(),
