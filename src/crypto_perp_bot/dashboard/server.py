@@ -171,6 +171,8 @@ def _live_only_snapshot() -> dict[str, Any]:
         "profit_today": None if profit is None else round(float(profit), 2),
         "open_trades": opens,
         "recent_fills": extra.get("recent_fills") or [],
+        "fills_total": int(extra.get("fills_total") or len(extra.get("recent_fills") or [])),
+        "fills_limit": int(extra.get("fills_limit") or 200),
         "equity_curve": extra.get("equity_curve") or [],
         "halted": paused,
         "paused": paused,
@@ -183,6 +185,7 @@ def _live_only_snapshot() -> dict[str, Any]:
         "entry_readiness": ready,
         "venue_label": extra.get("venue_label") or extra.get("venue") or "",
         "last_bar_ts": extra.get("last_bar_ts"),
+        "last_step_at": extra.get("last_step_at"),
         "last_error": extra.get("last_error") or extra.get("error") or "",
         "pending_limits": extra.get("pending_limits") or [],
         "live": extra,
@@ -610,7 +613,8 @@ _LIVE_ONLY_HTML = r"""<!DOCTYPE html>
     padding:18px 18px; margin-bottom:14px;
   }
   .card h2 { margin:0 0 12px; font-size:16px; font-weight:750; }
-  canvas { width:100%; height:120px; display:block; }
+  canvas { width:100%; display:block; }
+  #curve { height:220px; }
   table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:15px; }
   th { text-align:left; color:var(--muted); font-weight:650; font-size:12px; padding:0 0 8px; }
   td { padding:10px 0; border-top:1px solid var(--line); }
@@ -628,7 +632,19 @@ _LIVE_ONLY_HTML = r"""<!DOCTYPE html>
   }
   button:hover { filter:brightness(1.06); }
   button.ghost { background:#243352; color:var(--fg); }
+  button.big { font-size:17px; padding:16px 20px; }
+  button.pause { background:#c9a227; color:#1a1404; }
+  button.panic { background:#c23b4a; }
   button:disabled { opacity:.4; cursor:not-allowed; }
+  .controls { margin-bottom:16px; }
+  .controls .row { margin:0 0 10px; }
+  .fillsWrap { max-height:380px; overflow:auto; border:1px solid var(--line); border-radius:10px; }
+  .fillsWrap table { margin:0; }
+  .fillsWrap thead th {
+    position:sticky; top:0; background:var(--card); padding:10px 8px 8px;
+    box-shadow:0 1px 0 var(--line);
+  }
+  .fillsWrap td { padding:10px 8px; }
   .hint { color:var(--muted); font-size:13px; }
   .liveRunning { display:none; color:var(--muted); font-weight:750; font-size:15px; }
   .banner {
@@ -680,6 +696,17 @@ _LIVE_ONLY_HTML = r"""<!DOCTYPE html>
     <div class="hint" id="statusLine" style="margin-top:12px">Live · waiting for next trade</div>
   </div>
 
+  <div class="card controls">
+    <div class="row">
+      <button id="btnStart" type="button">Start live</button>
+      <span class="liveRunning" id="liveRunning">Live running</span>
+      <button id="btnPause" type="button" class="big pause">Pause</button>
+      <button id="btnFlatten" type="button" class="big panic">Flatten</button>
+      <button id="btnResume" type="button" class="ghost">Resume</button>
+    </div>
+    <div class="hint" id="msg">Updates every few seconds</div>
+  </div>
+
   <div class="card">
     <h2>Open trades</h2>
     <div class="tapHint">Tap a trade to open its candle chart</div>
@@ -688,25 +715,19 @@ _LIVE_ONLY_HTML = r"""<!DOCTYPE html>
 
   <div class="card">
     <h2>Account over time</h2>
-    <canvas id="curve" height="120"></canvas>
+    <div class="tapHint">Account value ($) by day</div>
+    <canvas id="curve" height="220"></canvas>
   </div>
 
   <div class="card">
-    <h2>Recent fills</h2>
+    <h2 id="fillsTitle">Recent fills</h2>
     <div class="tapHint">Tap a fill for entry and exit</div>
-    <table>
-      <thead><tr><th>When</th><th>Coin</th><th>Buy / sell</th><th>Profit</th></tr></thead>
-      <tbody id="fills"></tbody>
-    </table>
-  </div>
-
-  <div class="row">
-    <button id="btnStart" type="button">Start live</button>
-    <span class="liveRunning" id="liveRunning">Live running</span>
-    <button id="btnPause" type="button" class="ghost">Pause</button>
-    <button id="btnResume" type="button" class="ghost">Resume</button>
-    <button id="btnFlatten" type="button" class="ghost">Flatten</button>
-    <span class="hint" id="msg">Updates every few seconds</span>
+    <div class="fillsWrap">
+      <table>
+        <thead><tr><th>When</th><th>Coin</th><th>Buy / sell</th><th>Profit</th></tr></thead>
+        <tbody id="fills"></tbody>
+      </table>
+    </div>
   </div>
 
   <div class="modal" id="chartModal" role="dialog" aria-modal="true" aria-labelledby="chartTitle">
@@ -751,24 +772,65 @@ function humanStatus(d){
   if(d.running||d.want_running) return 'Live · waiting for next trade';
   return 'Live · stopped';
 }
-function drawCurve(pts){
+function asCurvePts(raw, lastTs){
+  if(!raw||!raw.length) return [];
+  const end = Date.parse(lastTs||'') || Date.now();
+  return raw.map((p,i)=>{
+    if(typeof p==='number'){
+      return {t: end - (raw.length-1-i)*15000, equity:Number(p)};
+    }
+    const t=Date.parse(p.t||'') || (end - (raw.length-1-i)*15000);
+    return {t, equity:Number(p.equity)};
+  });
+}
+function axisDate(ms, spanMs){
+  const d=new Date(ms);
+  if(Number.isNaN(d.getTime())) return '';
+  if(spanMs < 2*86400000) return d.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+  return d.toLocaleDateString(undefined,{month:'short',day:'numeric'});
+}
+function drawCurve(raw, lastTs){
   const c=document.getElementById('curve');
   const dpr=window.devicePixelRatio||1;
-  const w=c.clientWidth, h=120;
+  const w=c.clientWidth, h=220;
   c.width=w*dpr; c.height=h*dpr;
   const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.clearRect(0,0,w,h);
-  if(!pts||pts.length<2){
-    ctx.fillStyle='#9aa8c0'; ctx.font='14px sans-serif';
-    ctx.fillText('Waiting for the first live numbers', 8, 28);
+  const pts=asCurvePts(raw, lastTs);
+  const padL=58, padR=12, padT=18, padB=34;
+  ctx.fillStyle='#9aa8c0'; ctx.font='12px sans-serif';
+  ctx.fillText('Account value ($)', 8, 12);
+  if(pts.length<2){
+    ctx.font='14px sans-serif';
+    ctx.fillText('Waiting for the first live numbers', padL, 48);
     return;
   }
-  const min=Math.min(...pts), max=Math.max(...pts), pad=10;
-  const sx=i=> pad + (i/(pts.length-1))*(w-pad*2);
-  const sy=v=> h-pad - ((v-min)/Math.max(max-min,1e-9))*(h-pad*2);
-  ctx.strokeStyle='#2fdd9a'; ctx.lineWidth=2.5; ctx.beginPath();
-  pts.forEach((v,i)=>{ const x=sx(i), y=sy(v); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
+  const ys=pts.map(p=>p.equity);
+  const min=Math.min(...ys), max=Math.max(...ys);
+  const t0=pts[0].t, t1=pts[pts.length-1].t;
+  const span=Math.max(t1-t0, 1);
+  const sx=t=> padL + ((t-t0)/span)*(w-padL-padR);
+  const sy=v=> h-padB - ((v-min)/Math.max(max-min,1e-9))*(h-padT-padB);
+  ctx.strokeStyle='#243352'; ctx.lineWidth=1;
+  for(let i=0;i<4;i++){
+    const v=min + (max-min)*(i/3);
+    const y=sy(v);
+    ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(w-padR,y); ctx.stroke();
+    ctx.fillStyle='#9aa8c0'; ctx.font='11px sans-serif';
+    ctx.fillText('$'+money(v), 4, y+4);
+  }
+  ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, h-padB); ctx.lineTo(w-padR, h-padB); ctx.stroke();
+  ctx.strokeStyle='#5ec8ff'; ctx.lineWidth=2.5; ctx.beginPath();
+  pts.forEach((p,i)=>{ const x=sx(p.t), y=sy(p.equity); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
   ctx.stroke();
+  ctx.fillStyle='#9aa8c0'; ctx.font='11px sans-serif';
+  const ticks=Math.min(5, pts.length);
+  for(let i=0;i<ticks;i++){
+    const p=pts[Math.round(i*(pts.length-1)/Math.max(ticks-1,1))];
+    const label=axisDate(p.t, span);
+    const x=sx(p.t);
+    ctx.fillText(label, Math.max(padL, Math.min(x-18, w-80)), h-12);
+  }
 }
 function syncStart(d){
   const already=!!(d.running||d.want_running);
@@ -815,14 +877,24 @@ function render(d){
     return `<div class="openRow clickable" data-kind="open" data-symbol="${sym}" role="button" tabindex="0">
       <strong>${sym}</strong> · ${sideLabel(o.side)} · tap for chart<br/>
       Open profit: <span class="${cls(up)}">$${money(up)}</span>
+      <button type="button" class="ghost exitOne" data-sym="${sym}" style="margin-left:10px;padding:8px 10px;font-size:13px">Exit this trade</button>
     </div>`;
   }).join('');
+  box.querySelectorAll('.exitOne').forEach(btn=>{
+    btn.onclick=(ev)=>{ ev.stopPropagation(); flattenOne(btn.getAttribute('data-sym')); };
+  });
   box.querySelectorAll('.clickable').forEach(el=>{
     el.onclick=()=>openChart({kind:'open', symbol:el.getAttribute('data-symbol')});
     el.onkeydown=(ev)=>{ if(ev.key==='Enter'||ev.key===' '){ ev.preventDefault(); openChart({kind:'open', symbol:el.getAttribute('data-symbol')}); } };
   });
 
   const fills=d.recent_fills||[];
+  const total=Number(d.fills_total||fills.length);
+  const fillsTitle=document.getElementById('fillsTitle');
+  if(fillsTitle){
+    fillsTitle.textContent =
+      'Recent fills · '+total+(total>fills.length?' (showing latest '+fills.length+')':'');
+  }
   const tb=document.getElementById('fills');
   if(!fills.length){
     tb.innerHTML='<tr><td colspan="4" class="empty">None yet</td></tr>';
@@ -847,7 +919,7 @@ function render(d){
       });
     });
   }
-  drawCurve(d.equity_curve||[]);
+  drawCurve(d.equity_curve||[], d.last_bar_ts||d.last_step_at);
   let msg='Updated '+new Date().toLocaleTimeString();
   if(d.last_error) msg='Could not refresh — will try again';
   document.getElementById('msg').textContent = msg;
@@ -1108,6 +1180,12 @@ document.getElementById('btnFlatten').onclick = async ()=>{
   document.getElementById('msg').textContent = 'Flatten requested';
   tick();
 };
+async function flattenOne(sym){
+  if(!confirm('Close this live trade ('+sym+') now? This never sends money off the exchange.')) return;
+  await post('/api/live/flatten',{symbol:sym});
+  document.getElementById('msg').textContent = 'Flatten requested';
+  tick();
+}
 tick(); setInterval(tick, 2000);
 </script>
 </body>

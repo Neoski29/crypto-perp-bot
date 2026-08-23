@@ -86,6 +86,12 @@ def test_live_only_html_has_approved_chart_ux():
     assert ">Pause<" in html
     assert ">Resume<" in html
     assert ">Flatten<" in html
+    assert "fillsWrap" in html
+    assert "Account value ($)" in html
+    assert "Account value ($) by day" in html
+    assert 'id="fillsTitle"' in html
+    assert "class=\"big pause\"" in html or "big pause" in html
+    assert "class=\"big panic\"" in html or "big panic" in html
     assert "PAPER" not in html
     assert "Start H8b paper" not in html
     assert "Paper trade" not in html

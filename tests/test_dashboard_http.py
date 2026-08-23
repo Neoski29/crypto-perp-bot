@@ -95,6 +95,9 @@ def test_live_only_index_has_no_paper_chrome(monkeypatch):
         assert ">Resume<" in html
         assert ">Flatten<" in html
         assert "Live running" in html
+        assert "fillsWrap" in html
+        assert "Account value ($)" in html
+        assert "Account value ($) by day" in html
         assert "lightweight-charts" in html
         assert 'id="chartModal"' in html
         assert "Tap a fill for entry and exit" in html

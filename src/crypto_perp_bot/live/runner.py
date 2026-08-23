@@ -327,7 +327,7 @@ class H8bLiveSession:
             self.last_error = str(exc)
             self._open_trades = []
         try:
-            self._recent_fills = self.broker.recent_fills_for_ui(n=30, symbol=self.symbol)
+            self._recent_fills = self.broker.recent_fills_for_ui(n=200, symbol=self.symbol)
         except Exception as exc:  # noqa: BLE001
             self.last_error = str(exc)
             self._recent_fills = []
@@ -672,6 +672,8 @@ class H8bLiveSession:
             "profit_today": profit_today,
             "open_trades": list(self._open_trades),
             "recent_fills": list(self._recent_fills),
+            "fills_total": len(self._recent_fills),
+            "fills_limit": 200,
             "equity_curve": list(self.equity_curve[-200:]),
             "entry_readiness": ready,
             "computed_book": computed_book_flag(
