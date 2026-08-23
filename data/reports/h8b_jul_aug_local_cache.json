@@ -1,0 +1,176 @@
+{
+  "A_live": {
+    "packet": {
+      "n_trades": 0,
+      "win_rate": null,
+      "net_pnl_usd": 0.0,
+      "profit_factor": null,
+      "profit_factor_note": "no wins and no losses",
+      "max_dd_pct": 0.0,
+      "avg_profit_per_trade": null,
+      "median_profit_per_trade": null,
+      "best_trade": null,
+      "worst_trade": null,
+      "undersized_trades": 0,
+      "full_2pct_trades": 0,
+      "equity_end": 1076.0,
+      "start_equity": 1076.0,
+      "data_path": "data/cache/BTCUSDT_5m_2026-07-10_2026-08-16.json",
+      "bar_count": 10656,
+      "size_mode": "live_undersize",
+      "maker_fee": 0.0006,
+      "taker_fee": 0.0008
+    },
+    "trades": [],
+    "skips": [],
+    "cache": {
+      "path": "data/cache/BTCUSDT_5m_2026-07-10_2026-08-16.json",
+      "path_resolved": "/workspace/data/cache/BTCUSDT_5m_2026-07-10_2026-08-16.json",
+      "symbol": "BTCUSDT",
+      "interval": "5m",
+      "source": "binance_usdm_local_cache",
+      "bar_count": 10656,
+      "first_ts": "2026-07-10T00:00:00+00:00",
+      "last_ts": "2026-08-15T23:55:00+00:00"
+    },
+    "meta": {
+      "signal": "signal_15m_maker",
+      "fill_rule": "signal_15m_maker",
+      "commit_lock": "76b0d0e",
+      "sizing": "live_undersize",
+      "fees": {
+        "maker": 0.0006,
+        "taker": 0.0008
+      },
+      "caps": {
+        "max_entries_per_utc_day": 1,
+        "min_stop_pct": 0.004,
+        "be_r": 1.0,
+        "tp_r": 2.5,
+        "time_stop_minutes": 90,
+        "max_leverage": 3.0,
+        "daily_kill_pct": 0.03,
+        "risk_pct": 0.02
+      },
+      "window": {
+        "entry_start": "2026-07-15T00:00:00+00:00",
+        "entry_end": "2026-08-15T23:59:59+00:00",
+        "warmup": "2026-07-10 \u2192 2026-07-15 bars (swing only, no entries)"
+      },
+      "start_equity_used": 1076.0,
+      "start_equity_note": "$1076 as specified (not $1000)"
+    },
+    "equity_end": 1076.0,
+    "equity_curve_points": 9217,
+    "setup_scan": {
+      "closes_15m": 3072,
+      "skip_histogram": {
+        "skip_no_reclaim": 316,
+        "skip_stop_too_tight": 2755,
+        "skip_no_swing": 1
+      },
+      "raw_reclaim": 186,
+      "raw_reclaim_stop_too_tight": 186,
+      "raw_reclaim_fee_floor": 0,
+      "raw_reclaim_would_signal": 0,
+      "max_reclaim_stop_pct": 0.00385,
+      "fee_floor_skips": 0,
+      "stop_too_tight_skips": 2755,
+      "no_reclaim_after_gates": 316,
+      "would_signal": 0,
+      "fill_on_signal": true,
+      "pass_remake_last_trade": "2026-07-07T05:10:00+00:00",
+      "pass_remake_fills_in_window": 0
+    }
+  },
+  "B_pass": {
+    "packet": {
+      "n_trades": 0,
+      "win_rate": null,
+      "net_pnl_usd": 0.0,
+      "profit_factor": null,
+      "profit_factor_note": "no wins and no losses",
+      "max_dd_pct": 0.0,
+      "avg_profit_per_trade": null,
+      "median_profit_per_trade": null,
+      "best_trade": null,
+      "worst_trade": null,
+      "undersized_trades": 0,
+      "full_2pct_trades": 0,
+      "equity_end": 1000.0,
+      "start_equity": 1000.0,
+      "data_path": "data/cache/BTCUSDT_5m_2026-07-10_2026-08-16.json",
+      "bar_count": 10656,
+      "size_mode": "pass_paper_2pct",
+      "maker_fee": 0.0002,
+      "taker_fee": 0.0006
+    },
+    "trades": [],
+    "skips": [],
+    "cache": {
+      "path": "data/cache/BTCUSDT_5m_2026-07-10_2026-08-16.json",
+      "path_resolved": "/workspace/data/cache/BTCUSDT_5m_2026-07-10_2026-08-16.json",
+      "symbol": "BTCUSDT",
+      "interval": "5m",
+      "source": "binance_usdm_local_cache",
+      "bar_count": 10656,
+      "first_ts": "2026-07-10T00:00:00+00:00",
+      "last_ts": "2026-08-15T23:55:00+00:00"
+    },
+    "meta": {
+      "signal": "signal_15m_maker",
+      "fill_rule": "signal_15m_maker",
+      "commit_lock": "76b0d0e",
+      "sizing": "pass_paper_2pct",
+      "fees": {
+        "maker": 0.0002,
+        "taker": 0.0006
+      },
+      "caps": {
+        "max_entries_per_utc_day": 1,
+        "min_stop_pct": 0.004,
+        "be_r": 1.0,
+        "tp_r": 2.5,
+        "time_stop_minutes": 90,
+        "max_leverage": 3.0,
+        "daily_kill_pct": 0.03,
+        "risk_pct": 0.02
+      },
+      "window": {
+        "entry_start": "2026-07-15T00:00:00+00:00",
+        "entry_end": "2026-08-15T23:59:59+00:00",
+        "warmup": "2026-07-10 \u2192 2026-07-15 bars (swing only, no entries)"
+      },
+      "start_equity_used": 1000.0,
+      "start_equity_note": "$1076 as specified (not $1000)"
+    },
+    "equity_end": 1000.0,
+    "equity_curve_points": 9217,
+    "setup_scan": {
+      "closes_15m": 3072,
+      "skip_histogram": {
+        "skip_no_reclaim": 316,
+        "skip_stop_too_tight": 2755,
+        "skip_no_swing": 1
+      },
+      "raw_reclaim": 186,
+      "raw_reclaim_stop_too_tight": 186,
+      "raw_reclaim_fee_floor": 0,
+      "raw_reclaim_would_signal": 0,
+      "max_reclaim_stop_pct": 0.00385,
+      "fee_floor_skips": 0,
+      "stop_too_tight_skips": 2755,
+      "no_reclaim_after_gates": 316,
+      "would_signal": 0,
+      "fill_on_signal": true,
+      "pass_remake_last_trade": "2026-07-07T05:10:00+00:00",
+      "pass_remake_fills_in_window": 0
+    }
+  },
+  "delta": {
+    "n_trades_A": 0,
+    "n_trades_B": 0,
+    "fee_sizing_bug": false,
+    "note": "both n=0 \u2014 min_stop 0.4%, not fee/sizing"
+  }
+}
