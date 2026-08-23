@@ -867,10 +867,21 @@ class PerpBot:
                 "h8b_fib_15m",
                 "h8b_fib_5m",
                 "sweep_reclaim_5m",
+                "level_stack_5m",
             ):
                 _kw["risk_pct"] = 0.02
-            if strategy_name in ("h8b_fib_15m", "h8b_fib_5m", "sweep_reclaim_5m"):
-                if strategy_name == "sweep_reclaim_5m":
+            if strategy_name in (
+                "h8b_fib_15m",
+                "h8b_fib_5m",
+                "sweep_reclaim_5m",
+                "level_stack_5m",
+            ):
+                if strategy_name == "level_stack_5m":
+                    from crypto_perp_bot.strategy_adapter.level_stack_5m import (
+                        STACK_MAKER_FEE as _MAKER_FEE,
+                        STACK_TAKER_FEE as _TAKER_FEE,
+                    )
+                elif strategy_name == "sweep_reclaim_5m":
                     from crypto_perp_bot.strategy_adapter.sweep_reclaim_5m import (
                         SWEEP_MAKER_FEE as _MAKER_FEE,
                         SWEEP_TAKER_FEE as _TAKER_FEE,
@@ -900,9 +911,15 @@ class PerpBot:
         strat_name = getattr(self.strategy, "name", "unknown")
         is_h8b = strat_name in ("h8b_fib_15m", "h8b_fib_5m")
         is_sweep = strat_name == "sweep_reclaim_5m"
-        is_maker_reclaim = is_h8b or is_sweep
+        is_level_stack = strat_name == "level_stack_5m"
+        is_maker_reclaim = is_h8b or is_sweep or is_level_stack
         if is_maker_reclaim:
-            if is_sweep:
+            if is_level_stack:
+                from crypto_perp_bot.strategy_adapter.level_stack_5m import (
+                    STACK_MAKER_FEE as _MAKER_FEE,
+                    STACK_TAKER_FEE as _TAKER_FEE,
+                )
+            elif is_sweep:
                 from crypto_perp_bot.strategy_adapter.sweep_reclaim_5m import (
                     SWEEP_MAKER_FEE as _MAKER_FEE,
                     SWEEP_TAKER_FEE as _TAKER_FEE,
@@ -983,6 +1000,7 @@ class PerpBot:
                 "h8b_fib_15m",
                 "h8b_fib_5m",
                 "sweep_reclaim_5m",
+                "level_stack_5m",
             )
         hybrid_add = bool(hybrid_add)
         if hasattr(self.strategy, "allow_hybrid_add"):
@@ -1027,6 +1045,8 @@ class PerpBot:
             lb = max(80, int(getattr(self.strategy, "swing_bars", 48)) + 16)
         elif is_sweep:
             lb = max(80, int(getattr(self.strategy, "swing_bars", 24)) + 16)
+        elif is_level_stack:
+            lb = max(2500, int(getattr(self.strategy, "level_lookback_5m", 4200)))
         elif is_h8b:
             lb = 300
         else:
@@ -1398,11 +1418,17 @@ class PerpBot:
 
                 for sym in ordered:
                     if is_maker_reclaim:
-                        hist_n = (
-                            max(80, int(getattr(self.strategy, "swing_bars", 48)) + 8)
-                            if strat_name in ("h8b_fib_5m", "sweep_reclaim_5m")
-                            else 300
-                        )
+                        if strat_name == "level_stack_5m":
+                            hist_n = max(
+                                2500,
+                                int(getattr(self.strategy, "level_lookback_5m", 4200)),
+                            )
+                        elif strat_name in ("h8b_fib_5m", "sweep_reclaim_5m"):
+                            hist_n = max(
+                                80, int(getattr(self.strategy, "swing_bars", 48)) + 8
+                            )
+                        else:
+                            hist_n = 300
                         c5 = feed._history_to(sym, feed.idx, hist_n)
                         if not c5:
                             continue
@@ -1783,6 +1809,7 @@ class PerpBot:
                 "h8b_fib_5m",
                 "h8b_fib_15m",
                 "sweep_reclaim_5m",
+                "level_stack_5m",
             )
             else f"real_paper_{int(days)}d"
         )

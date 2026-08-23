@@ -1,0 +1,23 @@
+{
+  "lines": [
+    "LN 90m PRIMARY: 1000.0\u2192565.4182 n=276 t/d=1.5333 WR=0.442 PF=0.7607 Sharpe=-1.6989 maxDD%=0.479313 fees=668.5456 funding=0.0488 first=2026-02-16T20:05:00+00:00 last=2026-08-14T12:15:00+00:00 lean=FAIL window\u2264Aug14=ok",
+    "LN 60m one-shot: 1000.0\u2192480.3335 n=264 t/d=1.4667 WR=0.4356 PF=0.6406 Sharpe=-2.8697 maxDD%=0.54328 fees=606.5093 funding=-0.1438 first=2026-02-16T19:35:00+00:00 last=2026-08-14T11:45:00+00:00 lean=FAIL window\u2264Aug14=ok"
+  ],
+  "live_orders": false,
+  "source": {
+    "BTCUSDT": "binance_usdm"
+  },
+  "headline_time_stop_minutes": 90,
+  "time_stop_note": "90m kept (60m not clearly better) \u2014 headline uses 90m",
+  "session_utc": [
+    7,
+    20
+  ],
+  "max_entries_per_day": 6,
+  "levels": "prior-day H/L + prior-week H/L + Asia 00:00\u201307:00 UTC",
+  "entry": "maker LIMIT on first reclaim touch (pierce then close back through; no VWAP)",
+  "stop": "beyond level by max(0.5%, 1\u00d7ATR14 5m); never widen",
+  "note": "Did not re-run H8b/fib or sweep-reclaim. Did not stop live H8b 15m. LIVE LOCKED.",
+  "primary": "LN 90m HEADLINE: 1000.0\u2192565.4182 n=276 t/d=1.5333 WR=0.442 PF=0.7607 Sharpe=-1.6989 maxDD%=0.479313 fees=668.5456 funding=0.0488 first=2026-02-16T20:05:00+00:00 last=2026-08-14T12:15:00+00:00 lean=FAIL window\u2264Aug14=ok",
+  "all_session": null
+}
