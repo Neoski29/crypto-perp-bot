@@ -95,6 +95,16 @@ def test_live_only_index_has_no_paper_chrome(monkeypatch):
         assert ">Resume<" in html
         assert ">Flatten<" in html
         assert "Live running" in html
+        assert "lightweight-charts" in html
+        assert 'id="chartModal"' in html
+        assert "Tap a fill for entry and exit" in html
+        assert "Tap a trade to open its candle chart" in html
+        assert "Live trade" in html
+        assert "Close chart" in html
+        assert "/api/chart" in html
+        assert "Paper trade" not in html
+        assert "Paper only" not in html
+        assert "live trading stays off" not in html
     finally:
         httpd.shutdown()
         httpd.server_close()

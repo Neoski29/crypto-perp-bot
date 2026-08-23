@@ -52,7 +52,7 @@ set -a && source .env && set +a
 perp-bot live start --live-orders --with-dashboard
 ```
 
-- Dashboard on the Mac: **http://127.0.0.1:8787** (combined paper + live; set `DASHBOARD_LIVE_ONLY=1` only if you want the phone-style live page)
+- Dashboard on the Mac: **http://127.0.0.1:8787** (combined paper + live; set `DASHBOARD_LIVE_ONLY=1` only if you want the phone-style live page with tap-to-chart)
 - Phone (same Wi‑Fi): the start script prints `http://<mac-lan-ip>:8787/` — bookmark that. Allow Python incoming TCP 8787 in the Mac firewall if the phone cannot connect.
 - Optional: set `DASHBOARD_TOKEN=...` in `.env` and open `http://<ip>:8787/?token=...` so flatten is not open on the LAN.
 - **Arm H8b live watch** starts the loop if it is not already running.

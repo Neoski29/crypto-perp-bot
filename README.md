@@ -48,7 +48,7 @@ perp-bot live pause
 perp-bot live flatten
 ```
 
-`create_order` stays gated until equity ≥ **$1000**. After that, a setup is skipped only if **that** stop is &lt;0.4% or **that** 2% margin &gt; avail. Phone on VPS: `https://your.host/?token=…` — **live-only** (`DASHBOARD_LIVE_ONLY=1`, no paper UI). Phone on Mac: same Wi‑Fi — the script prints the LAN URL. See `docs/H8b-LIVE-MAC.md`.
+`create_order` stays gated until equity ≥ **$1000**. After that, a setup is skipped only if **that** stop is &lt;0.4% or **that** 2% margin &gt; avail. Phone on VPS: `https://your.host/?token=…` — **live-only** (`DASHBOARD_LIVE_ONLY=1`, no paper UI). Tap a fill for the candle chart. Phone on Mac: same Wi‑Fi — the script prints the LAN URL. See `docs/H8b-LIVE-MAC.md`.
 
 ### Mac SSL (`CERTIFICATE_VERIFY_FAILED`)
 

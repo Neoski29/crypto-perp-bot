@@ -303,6 +303,127 @@ class MexcCcxtBroker(MexcClientInterface):
             return s.split("/")[0] + "USDT"
         return s.replace(":USDT", "").replace("/", "") or LIVE_SYMBOL
 
+    def _ui_side(self, side: Any) -> str:
+        s = str(side or "").lower()
+        if s in ("buy", "long"):
+            return "long"
+        if s in ("sell", "short"):
+            return "short"
+        return s or "long"
+
+    def _ui_when(self, value: Any) -> str:
+        if value is None or value == "":
+            return ""
+        if isinstance(value, datetime):
+            dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+            return dt.isoformat()
+        if isinstance(value, (int, float)):
+            ms = float(value)
+            if ms > 1e12:
+                ms = ms / 1000.0
+            return datetime.fromtimestamp(ms, tz=timezone.utc).isoformat()
+        return str(value)
+
+    def _trade_sort_key(self, row: dict[str, Any]) -> float:
+        ts = row.get("timestamp")
+        if isinstance(ts, (int, float)):
+            return float(ts)
+        when = row.get("datetime") or row.get("closed_at")
+        if isinstance(when, (int, float)):
+            return float(when)
+        text = str(when or "").strip()
+        if text:
+            try:
+                dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.timestamp() * 1000.0
+            except ValueError:
+                return 0.0
+        return 0.0
+
+    def _fill_pnl(self, row: dict[str, Any]) -> float:
+        info = row.get("info") if isinstance(row.get("info"), dict) else {}
+        pnl = (
+            row.get("pnl")
+            or row.get("realizedPnl")
+            or info.get("profit")
+            or info.get("realisedPnl")
+            or info.get("realizedPnl")
+            or 0
+        )
+        try:
+            return float(pnl or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _fill_price(self, row: dict[str, Any]) -> Optional[float]:
+        info = row.get("info") if isinstance(row.get("info"), dict) else {}
+        raw = row.get("price") or row.get("average") or info.get("price") or info.get("avgPrice")
+        if raw in (None, ""):
+            return None
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return None
+
+    def _closed_fill_row(
+        self,
+        *,
+        entry_row: dict[str, Any],
+        exit_row: dict[str, Any],
+    ) -> dict[str, Any]:
+        entry_px = self._fill_price(entry_row)
+        exit_px = self._fill_price(exit_row)
+        opened = self._ui_when(
+            entry_row.get("datetime") or entry_row.get("timestamp") or entry_row.get("opened_at")
+        )
+        closed = self._ui_when(
+            exit_row.get("datetime")
+            or exit_row.get("closed_at")
+            or exit_row.get("timestamp")
+        )
+        size = exit_row.get("amount") or exit_row.get("filled") or entry_row.get("amount")
+        tid = exit_row.get("id") or entry_row.get("id")
+        return {
+            "id": tid,
+            "symbol": self._venue_sym(str(exit_row.get("symbol") or entry_row.get("symbol") or "")),
+            "side": self._ui_side(entry_row.get("side")),
+            "entry": entry_px,
+            "exit": exit_px,
+            "pnl": self._fill_pnl(exit_row) or self._fill_pnl(entry_row),
+            "opened_at": opened,
+            "closed_at": closed,
+            "price": exit_px if exit_px is not None else exit_row.get("price"),
+            "amount": size,
+            "size": None if size in (None, "") else float(size),
+        }
+
+    def _single_fill_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        info = row.get("info") if isinstance(row.get("info"), dict) else {}
+        px = self._fill_price(row)
+        entry = info.get("entryPrice") or info.get("entry_price") or info.get("avgEntryPrice")
+        try:
+            entry_px = float(entry) if entry not in (None, "") else px
+        except (TypeError, ValueError):
+            entry_px = px
+        when = self._ui_when(row.get("datetime") or row.get("closed_at") or row.get("timestamp"))
+        opened = self._ui_when(row.get("opened_at") or info.get("opened_at")) or when
+        size = row.get("amount") or row.get("filled")
+        return {
+            "id": row.get("id"),
+            "symbol": self._venue_sym(str(row.get("symbol") or "")),
+            "side": self._ui_side(row.get("side")),
+            "entry": entry_px,
+            "exit": px,
+            "pnl": self._fill_pnl(row),
+            "opened_at": opened,
+            "closed_at": when,
+            "price": px if px is not None else row.get("price"),
+            "amount": size,
+            "size": None if size in (None, "") else float(size),
+        }
+
     def open_trades_for_ui(self, symbol: Optional[str] = None) -> list[dict[str, Any]]:
         """Normalize fetch_positions for the phone dashboard."""
         rows: list[dict[str, Any]] = []
@@ -310,18 +431,23 @@ class MexcCcxtBroker(MexcClientInterface):
             qty = abs(float(pos.get("contracts") or 0))
             if qty <= 0:
                 continue
-            side = str(pos.get("side") or "").lower()
-            if side in ("buy",):
-                side = "long"
-            elif side in ("sell",):
-                side = "short"
+            side = self._ui_side(pos.get("side"))
             upnl = pos.get("unrealizedPnl")
             if upnl is None:
                 upnl = pos.get("unrealized_pnl") or 0
             entry = pos.get("entryPrice") or pos.get("entry_price") or 0
             mark = pos.get("markPrice") or pos.get("mark_price")
+            info = pos.get("info") if isinstance(pos.get("info"), dict) else {}
+            opened = self._ui_when(
+                pos.get("datetime")
+                or pos.get("timestamp")
+                or info.get("createTime")
+                or info.get("ctime")
+                or info.get("opened_at")
+            )
             rows.append(
                 {
+                    "id": pos.get("id") or pos.get("positionId") or info.get("positionId"),
                     "symbol": self._venue_sym(str(pos.get("symbol") or "")),
                     "side": side or "long",
                     "entry": None if not entry else float(entry),
@@ -329,20 +455,21 @@ class MexcCcxtBroker(MexcClientInterface):
                     "upnl": float(upnl or 0),
                     "mark": None if mark in (None, "") else float(mark),
                     "leverage": pos.get("leverage"),
+                    "opened_at": opened or None,
                 }
             )
         return rows
 
     def recent_fills_for_ui(self, n: int = 20, symbol: Optional[str] = None) -> list[dict[str, Any]]:
-        """Last N exchange fills / closed orders. Empty list when none."""
+        """Last N closed live trades. Pair entry+exit when MEXC returns both fills."""
         trades: list[dict[str, Any]] = []
         try:
-            trades = self.fetch_my_trades(symbol=symbol, limit=n)
+            trades = self.fetch_my_trades(symbol=symbol, limit=max(int(n) * 2, 20))
         except Exception:
             trades = []
         if not trades:
             try:
-                orders = self.fetch_orders(symbol=symbol, limit=n)
+                orders = self.fetch_orders(symbol=symbol, limit=max(int(n) * 2, 20))
                 trades = [
                     o
                     for o in orders
@@ -350,36 +477,28 @@ class MexcCcxtBroker(MexcClientInterface):
                 ]
             except Exception:
                 trades = []
-        out: list[dict[str, Any]] = []
-        for t in trades[:n]:
-            info = t.get("info") if isinstance(t.get("info"), dict) else {}
-            pnl = (
-                t.get("pnl")
-                or t.get("realizedPnl")
-                or info.get("profit")
-                or info.get("realisedPnl")
-                or info.get("realizedPnl")
-                or 0
-            )
-            when = t.get("datetime") or t.get("closed_at") or t.get("timestamp")
-            if isinstance(when, (int, float)):
-                when = datetime.fromtimestamp(float(when) / 1000.0, tz=timezone.utc).isoformat()
-            side = str(t.get("side") or "").lower()
-            if side == "buy":
-                side = "long"
-            elif side == "sell":
-                side = "short"
-            out.append(
-                {
-                    "symbol": self._venue_sym(str(t.get("symbol") or "")),
-                    "side": side,
-                    "pnl": float(pnl or 0),
-                    "closed_at": str(when or ""),
-                    "price": t.get("price"),
-                    "amount": t.get("amount") or t.get("filled"),
-                }
-            )
-        return out
+        ordered = sorted(trades, key=self._trade_sort_key)
+        pending: dict[str, dict[str, Any]] = {}
+        paired: list[dict[str, Any]] = []
+        used: set[int] = set()
+        for row in ordered:
+            sym = self._venue_sym(str(row.get("symbol") or ""))
+            side = self._ui_side(row.get("side"))
+            prev = pending.get(sym)
+            if prev is None:
+                pending[sym] = row
+                continue
+            if self._ui_side(prev.get("side")) != side:
+                paired.append(self._closed_fill_row(entry_row=prev, exit_row=row))
+                used.add(id(prev))
+                used.add(id(row))
+                pending.pop(sym, None)
+            else:
+                pending[sym] = row
+        leftovers = [self._single_fill_row(row) for row in trades if id(row) not in used]
+        out = paired + leftovers
+        out.sort(key=lambda r: str(r.get("closed_at") or ""), reverse=True)
+        return out[:n]
 
     def ensure_isolated_leverage(
         self, symbol: str = LIVE_SYMBOL, leverage: float = LIVE_MAX_LEVERAGE

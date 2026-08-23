@@ -19,7 +19,7 @@ Cloud agents still have **no keys**. This repo ships the package only. You paste
 
 Do **not** publish port `8787` on the public NIC. Compose binds it to `127.0.0.1` only (debug). Phones use Caddy, the tunnel, or Fly.
 
-The phone HTTPS URL is **live-only** (`DASHBOARD_LIVE_ONLY=1`): live MEXC equity and trades, no paper chrome.
+The phone HTTPS URL is **live-only** (`DASHBOARD_LIVE_ONLY=1`): live MEXC equity and trades, no paper chrome. Tap an open trade or a recent fill to open the candle chart (entry + exit marks).
 
 ## One-time on the VPS
 
@@ -132,8 +132,9 @@ docker compose exec h8b perp-bot live status
 # logs
 docker compose logs -f h8b
 
-# pull PR#11 / later main
+# pull this dashboard branch / later main
 git fetch origin && git pull
+# Toronto VPS: rebuild so the phone URL gets tap-to-chart
 docker compose --profile caddy up -d --build   # or --profile tunnel
 
 # kill switches — same as Mac

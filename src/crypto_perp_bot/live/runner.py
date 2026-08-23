@@ -253,21 +253,24 @@ class H8bLiveSession:
             self.loop_running = True
             return {"ok": True, "paused": False, "note": "H8b live resumed (caps still on)."}
 
-    def flatten(self, reason: str = "manual flatten") -> dict[str, Any]:
+    def flatten(self, reason: str = "manual flatten", symbol: str | None = None) -> dict[str, Any]:
         with self._lock:
             self.kill.trigger(reason)
             self.pause_kind = "user"
             result = {"ok": True, "flattened": False, "dry_run": True}
+            target = (symbol or self.symbol or "").upper() or self.symbol
             try:
-                result = self.broker.flatten_market(self.symbol)
+                result = self.broker.flatten_market(target)
             except Exception as exc:  # noqa: BLE001
                 self.last_error = str(exc)
                 result = {"ok": False, "error": str(exc)}
-            self.working_order_id = None
-            self.strategy._pending.pop(self.symbol, None)
+            if target == self.symbol:
+                self.working_order_id = None
+            self.strategy._pending.pop(target, None)
             self.persist_session()
             result["halted"] = True
             result["reason"] = reason
+            result["symbol"] = target
             result["withdraw"] = False
             return result
 
