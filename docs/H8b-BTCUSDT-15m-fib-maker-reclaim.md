@@ -68,7 +68,7 @@ If swing high/low sit on the same bar, skip.
 - Open paper positions, trail / `_live` stops, pending fib618 limit, and pause/halt persist in the existing SQLite store.
 - Dashboard Start runs this H8b paper loop (public 5m → signals → paper fills). It does **not** seed RNG demo trades.
 - Pause stops new entries; open paper trades stay open. Exit closes paper trades only.
-- **Transfer to wallet** stays a disabled stub. `MexcClientStub.place_order` always raises.
+- **Transfer to wallet** stays a disabled stub. `MexcClientStub.place_order` always raises. Live venue client is `MexcCcxtClient` (ccxt.mexc) — not wired; no always-on H8b until Pedro $ cap.
 
 ## What this is not
 

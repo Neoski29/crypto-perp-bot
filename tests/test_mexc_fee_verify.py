@@ -135,6 +135,20 @@ def test_redact_never_leaks_secrets(fv):
     assert "<redacted>" in out
 
 
+def test_parse_via_and_ccxt_endpoint_constant(fv):
+    assert fv.parse_via([]) == "ccxt"
+    assert fv.parse_via(["--via", "ccxt"]) == "ccxt"
+    assert fv.parse_via(["--via", "native"]) == "native"
+    assert "api.mexc.com/api/v1/private/order/create" in fv.CCXT_HTTP
+    assert fv.CCXT_UNIFIED_SYMBOL == "BTC/USDT:USDT"
+    assert fv.CCXT_AMOUNT_CONTRACTS == 1.0
+    assert fv.CCXT_METHOD == "contractPrivatePostOrderCreate"
+    body = fv.plan_body(100000.0, 50000.0)
+    assert body["triggerType"] == 2
+    assert body["vol"] == 1
+    assert any("planorder/place/v2" in p for p in fv.PLAN_PATHS)
+
+
 def test_missing_env_one_line(fv, monkeypatch, capsys):
     monkeypatch.delenv("MEXC_API_KEY", raising=False)
     monkeypatch.delenv("MEXC_API_SECRET", raising=False)
@@ -249,7 +263,7 @@ def test_mocked_far_cancel_json_sign(fv, monkeypatch, capsys):
     }
     fake = _FakeHTTP(routes)
     monkeypatch.setattr(fv.urllib.request, "urlopen", fake)
-    rc = fv.main()
+    rc = fv.main(["--via", "native"])
     out = capsys.readouterr().out.strip()
     assert rc == 0
     assert out.startswith("fee_verify maker_bps=? taker_bps=? method=far_cancel success=true")
@@ -402,13 +416,14 @@ def test_verify_500_reports_fee_rate_and_legacy_403(fv, monkeypatch, capsys):
         return _Resp()
 
     monkeypatch.setattr(fv.urllib.request, "urlopen", fake_open)
-    rc = fv.main()
+    rc = fv.main(["--via", "native"])
     out = capsys.readouterr().out.strip()
     assert rc == 1
     assert out.startswith("fee_verify maker_bps=? taker_bps=? method=far_cancel success=false")
     assert "create_fail:500" in out
-    assert "write_gate_500" in out
-    assert "legacy_post=403" in out
+    assert "native_hmac_500" in out
+    assert "not_region_gate" in out
+    assert "native_hmac=diagnostic_only" in out
     assert "fill_bps=need_write" in out
     assert "get_fees=" in out
     assert "test-key-AAA" not in out
@@ -432,3 +447,75 @@ def test_post_retries_form_after_json_602(fv, monkeypatch):
     assert variant == "form"
     assert fv._ok(payload)
     assert seen == ["json", "form"]
+
+
+def test_ccxt_create_uses_one_contract_not_btc(fv, monkeypatch):
+    calls = []
+
+    class _Ex:
+        def create_order(self, symbol, typ, side, amount, price, params):
+            calls.append((symbol, typ, side, amount, price, params))
+            return {"id": "ccxt-oid"}
+
+        def cancel_order(self, oid, symbol):
+            return {"id": oid}
+
+    monkeypatch.setattr(fv, "_ccxt_exchange", lambda *_a, **_k: _Ex())
+    payload, note = fv.ccxt_create_and_cancel("k", "s", 50000.0, 0.0001)
+    assert fv._ok(payload)
+    assert note == "ccxt_create"
+    assert payload["data"]["orderId"] == "ccxt-oid"
+    assert calls[0][0] == "BTC/USDT:USDT"
+    assert calls[0][3] == 1.0
+    assert calls[0][5] == {"leverage": 5, "openType": 1}
+
+
+def test_default_via_is_ccxt_not_native(fv, monkeypatch, capsys):
+    monkeypatch.setenv("MEXC_API_KEY", "test-key-AAA")
+    monkeypatch.setenv("MEXC_API_SECRET", "test-secret-BBB")
+    monkeypatch.setenv("MEXC_FEE_VERIFY_ROUNDTRIP", "0")
+
+    def fake_open(req, context=None, timeout=15.0):
+        url = req.full_url
+        if "/api/v1/contract/ping" in url:
+            payload = {"success": True, "code": 0, "data": int(1e13)}
+        elif "/account/asset/USDT" in url:
+            payload = {"success": True, "code": 0, "data": {"availableBalance": 20}}
+        elif "open_positions" in url:
+            payload = {"success": True, "code": 0, "data": []}
+        elif "/contract/ticker" in url:
+            payload = {"success": True, "code": 0, "data": {"lastPrice": 100000}}
+        elif "/contract/detail" in url:
+            payload = {
+                "success": True,
+                "code": 0,
+                "data": {"symbol": "BTC_USDT", "contractSize": 0.0001, "priceUnit": 0.5},
+            }
+        elif "position_mode" in url:
+            payload = {"success": True, "code": 0, "data": 1}
+        else:
+            payload = {"success": False, "code": 404, "message": "no_route"}
+        raw = json.dumps(payload).encode()
+
+        class _Resp:
+            status = 200
+
+            def read(self):
+                return raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(fv.urllib.request, "urlopen", fake_open)
+    rc = fv.main()
+    out = capsys.readouterr().out.strip()
+    assert rc == 1
+    assert "via=ccxt" in out
+    assert "live_client=ccxt" in out
+    assert "ccxt_missing" in out or "ccxt_not_installed" in out
+    assert "test-key-AAA" not in out

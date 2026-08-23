@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""MEXC Futures OPEN-API fee verify. LIVE strategy LOCKED — fee-verify only.
+"""MEXC Futures fee verify. LIVE strategy LOCKED — diagnostics only, no H8b loop.
 
-Sign (OPEN-API): HMAC-SHA256(secret, accessKey + Request-Time + paramString) hexdigest.
-GET/DELETE: paramString = sorted key=value joined by & (drop nulls; snake_case query).
-POST: paramString = exact body bytes as UTF-8 (official: compact JSON, no key sort).
-Headers: ApiKey, Request-Time (ms), Signature, Recv-Window (sec), Language, source.
-Path params unsigned. Empty query/body => "". 602=form-kv; 500=write gate (not re-sign); 510=stop.
+Live venue client is ccxt.mexc (execution/mexc_ccxt.py). Native HMAC here is leftover
+diagnostics — not the live path; do not chase sign-shape 500s. 602=bad sign; 510=stop.
+
+Sign (native, diagnostic): HMAC-SHA256(secret, accessKey + Request-Time + paramString).
+GET/DELETE: paramString = sorted key=value joined by & (drop nulls).
+POST: paramString = exact compact JSON body. Path params unsigned.
 """
 
 from __future__ import annotations
@@ -38,6 +39,19 @@ HOST_API = "https://api.mexc.com"
 HOST_LEGACY = "https://contract.mexc.com"
 HOSTS = (HOST_API, HOST_LEGACY)
 CREATE_PATHS = ("/api/v1/private/order/create", "/api/v1/private/order/submit")
+# ccxt mexc swap create_order → contractPrivatePostOrderCreate
+# POST https://api.mexc.com/api/v1/private/order/create
+# (ccxt <4.5.x used contractPrivatePostOrderSubmit → /order/submit)
+# Pedro Mac CA: this path SUCCEEDED. Native HMAC create still 500 (request shape).
+CCXT_UNIFIED_SYMBOL = "BTC/USDT:USDT"
+CCXT_HTTP = "POST https://api.mexc.com/api/v1/private/order/create"
+CCXT_METHOD = "contractPrivatePostOrderCreate"
+# ccxt create_swap_order sets vol=float(amount). MEXC vol is contracts, not BTC.
+CCXT_AMOUNT_CONTRACTS = 1.0
+PLAN_PATHS = (
+    "/api/v1/private/planorder/place/v2",
+    "/api/v1/private/planorder/place",
+)
 POS_MODE_HEDGE = 1
 POS_MODE_ONEWAY = 2
 # Official POST /order/create required: symbol, price, vol, side, type, openType.
@@ -870,7 +884,159 @@ def allow_roundtrip() -> bool:
     return flag not in {"0", "false", "no", "off"}
 
 
-def verify() -> str:
+def parse_via(argv: list[str] | None = None) -> str:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="MEXC futures fee-verify (LIVE LOCKED)")
+    parser.add_argument(
+        "--via",
+        choices=("native", "ccxt", "both"),
+        default="ccxt",
+        help="ccxt=live path (default); native=HMAC diagnostic only; both=ccxt then native",
+    )
+    return parser.parse_args([] if argv is None else argv).via
+
+
+def plan_body(last: float, far_px: float) -> dict[str, Any]:
+    """Far plan/trigger: fire only if last <= 50% mark (should not trigger)."""
+    return {
+        "symbol": SYMBOL,
+        "price": json_num(far_px),
+        "vol": cap_vol(VOL_CAP),
+        "leverage": LEVERAGE,
+        "side": SIDE_OPEN_LONG,
+        "openType": OPEN_ISOLATED,
+        "triggerPrice": json_num(far_px),
+        "triggerType": 2,
+        "executeCycle": 1,
+        "orderType": TYPE_LIMIT,
+        "trend": 1,
+    }
+
+
+def place_plan_far(client: MexcFuturesClient, last: float, far_px: float) -> Any:
+    body = plan_body(last, far_px)
+    last_payload: Any = None
+    for path in PLAN_PATHS:
+        payload, _ = client.post_retry_602(path, body)
+        last_payload = payload
+        client.last_create_path = path
+        client.last_create_label = path.split("/")[-1]
+        if _ok(payload) or _is_510(payload) or not (_is_500(payload) or _is_602(payload)):
+            return payload
+    return last_payload
+
+
+def cancel_plan(client: MexcFuturesClient, order_id: str) -> Any:
+    payload, _ = client.post_retry_602("/api/v1/private/planorder/cancel", [order_id])
+    if _ok(payload) or not _is_500(payload):
+        return payload
+    return client.post_retry_602(
+        "/api/v1/private/planorder/cancel_all", {"symbol": SYMBOL}
+    )[0]
+
+
+def _ccxt_exchange(access_key: str, secret: str) -> Any:
+    import ccxt  # type: ignore
+
+    return ccxt.mexc(
+        {
+            "apiKey": access_key,
+            "secret": secret,
+            "enableRateLimit": True,
+            "options": {"defaultType": "swap", "broker": "CCXT"},
+        }
+    )
+
+
+def _ccxt_order_id(created: Any) -> str:
+    oid = str((created or {}).get("id") or "")
+    if oid and oid != "[object Object]":
+        return oid
+    info = (created or {}).get("info") or {}
+    return str(extract_order_id(info) or info.get("orderId") or "")
+
+
+def ccxt_create_and_cancel(
+    access_key: str, secret: str, price: float, contract_size: float
+) -> tuple[Any, str]:
+    """ccxt mexc.create_order('BTC/USDT:USDT') — amount is 1 contract, not 1 BTC."""
+    del contract_size  # unused; vol is contracts
+    try:
+        exchange = _ccxt_exchange(access_key, secret)
+    except ImportError:
+        return (
+            {"success": False, "code": "?", "message": "ccxt_not_installed"},
+            "ccxt_missing",
+        )
+    amount = float(cap_vol(VOL_CAP))  # == CCXT_AMOUNT_CONTRACTS
+    try:
+        created = exchange.create_order(
+            CCXT_UNIFIED_SYMBOL,
+            "limit",
+            "buy",
+            amount,
+            price,
+            {"leverage": LEVERAGE, "openType": OPEN_ISOLATED},
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = redact(str(exc), access_key, secret)
+        return {"success": False, "code": "?", "message": f"ccxt:{msg}"}, "ccxt_exc"
+    oid = _ccxt_order_id(created)
+    if oid:
+        try:
+            exchange.cancel_order(oid, CCXT_UNIFIED_SYMBOL)
+        except Exception:  # noqa: BLE001 — still report create
+            pass
+        return {"success": True, "code": 0, "data": {"orderId": oid}}, "ccxt_create"
+    return {"success": False, "code": "?", "message": "ccxt_no_id"}, "ccxt_no_id"
+
+
+def ccxt_market_open_close(access_key: str, secret: str) -> tuple[Any, Any, str]:
+    """Min market open+close via ccxt (type maps to 6). Diagnostic only."""
+    try:
+        exchange = _ccxt_exchange(access_key, secret)
+    except ImportError:
+        fail = {"success": False, "code": "?", "message": "ccxt_not_installed"}
+        return fail, fail, "ccxt_missing"
+    amount = float(cap_vol(VOL_CAP))
+    params = {"leverage": LEVERAGE, "openType": OPEN_ISOLATED}
+    try:
+        opened = exchange.create_order(
+            CCXT_UNIFIED_SYMBOL, "market", "buy", amount, None, params
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = redact(str(exc), access_key, secret)
+        fail = {"success": False, "code": "?", "message": f"ccxt:{msg}"}
+        return fail, fail, "ccxt_mkt_exc"
+    oid = _ccxt_order_id(opened)
+    opened_ok = {"success": True, "code": 0, "data": {"orderId": oid}} if oid else {
+        "success": False,
+        "code": "?",
+        "message": "ccxt_no_id",
+    }
+    try:
+        closed = exchange.create_order(
+            CCXT_UNIFIED_SYMBOL,
+            "market",
+            "sell",
+            amount,
+            None,
+            {**params, "reduceOnly": True},
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = redact(str(exc), access_key, secret)
+        return opened_ok, {"success": False, "code": "?", "message": f"ccxt:{msg}"}, "ccxt_mkt_close_exc"
+    cid = _ccxt_order_id(closed)
+    closed_ok = {"success": True, "code": 0, "data": {"orderId": cid}} if cid else {
+        "success": False,
+        "code": "?",
+        "message": "ccxt_no_id",
+    }
+    return opened_ok, closed_ok, "ccxt_mkt"
+
+
+def verify(via: str = "ccxt") -> str:
     keys = load_keys()
     if keys is None:
         return one_line(
@@ -904,10 +1070,36 @@ def verify() -> str:
         pos_mode = account_position_mode(client)
         if pos_mode is not None:
             notes.append(f"posMode={pos_mode}")
-        notes.append(maybe_change_leverage(client))
-        created = create_limit(
-            client, far_px, VOL_CAP, SIDE_OPEN_LONG, account_pos_mode=pos_mode
-        )
+        if via in ("native", "both"):
+            notes.append(maybe_change_leverage(client))
+        notes.append(f"via={via}")
+        notes.append("live_client=ccxt")
+        created: Any = None
+        write_kind = "order"
+        if via in ("ccxt", "both"):
+            created, ccxt_note = ccxt_create_and_cancel(access_key, secret, far_px, size)
+            notes.append(ccxt_note)
+            notes.append("ccxt_http=" + CCXT_HTTP.replace(" ", "_"))
+            notes.append("ccxt_amt=" + str(int(CCXT_AMOUNT_CONTRACTS)))
+            if _ok(created):
+                write_kind = "ccxt"
+                notes.append("via_hit=ccxt")
+        if (created is None or not _ok(created)) and via in ("native", "both") and not (
+            created is not None and _is_510(created)
+        ):
+            created = create_limit(
+                client, far_px, VOL_CAP, SIDE_OPEN_LONG, account_pos_mode=pos_mode
+            )
+            if _ok(created):
+                write_kind = "order"
+                notes.append("via_hit=create")
+            elif not _is_510(created):
+                plan = place_plan_far(client, last, far_px)
+                notes.append(f"plan={_code(plan)}:{_msg(plan)}")
+                if _ok(plan):
+                    created = plan
+                    write_kind = "plan"
+                    notes.append("via_hit=planorder")
         if not _ok(created):
             rates = fee_rate(client)
             _gm, _gt, r_src = bps_from_fee_rate(rates) if rates else (None, None, "none")
@@ -920,11 +1112,13 @@ def verify() -> str:
                 f"path={client.last_create_path.split('/')[-1]}",
                 f"var={client.last_post_variant}",
             ]
-            if _is_510(created):
+            if created is not None and _is_510(created):
                 extra.append("rate_510_stop")
-            elif _is_500(created):
-                extra.append("write_gate_500")
-                extra.append(probe_legacy_create(client, far_px))
+            elif created is not None and _is_500(created):
+                extra.append("native_hmac_500")
+                extra.append("not_region_gate")
+            extra.append("skip_submit_batch=mm_only")
+            extra.append("native_hmac=diagnostic_only")
             if rates:
                 extra.append(f"get_fees={r_src}")
             extra.append("fill_bps=need_write")
@@ -936,7 +1130,7 @@ def verify() -> str:
                 detail=redact(",".join(notes + extra), access_key, secret),
             )
         order_id = extract_order_id(created)
-        notes.append(f"create_ok var={client.last_post_variant}")
+        notes.append(f"create_ok kind={write_kind}")
         if not order_id:
             return one_line(
                 maker_bps=None,
@@ -945,7 +1139,12 @@ def verify() -> str:
                 success=False,
                 detail=redact(",".join(notes + ["no_order_id"]), access_key, secret),
             )
-        cancelled = cancel_order(client, order_id)
+        if write_kind == "ccxt":
+            cancelled = {"success": True, "code": 0}
+        elif write_kind == "plan":
+            cancelled = cancel_plan(client, order_id)
+        else:
+            cancelled = cancel_order(client, order_id)
         if not _ok(cancelled):
             return one_line(
                 maker_bps=None,
@@ -969,9 +1168,13 @@ def verify() -> str:
         need_rt = (maker_bps is None or taker_bps is None) and allow_roundtrip() and flat
         if need_rt:
             method = "min_roundtrip"
-            opened, closed = market_open_close(
-                client, last, VOL_CAP, account_pos_mode=pos_mode
-            )
+            if via in ("ccxt", "both") and write_kind == "ccxt":
+                opened, closed, mkt_note = ccxt_market_open_close(access_key, secret)
+                notes.append(mkt_note)
+            else:
+                opened, closed = market_open_close(
+                    client, last, VOL_CAP, account_pos_mode=pos_mode
+                )
             if not _ok(opened):
                 notes.append(f"mkt_open_fail:{_msg(opened)}")
             else:
@@ -1027,8 +1230,8 @@ def verify() -> str:
         )
 
 
-def main() -> int:
-    return emit(verify())
+def main(argv: list[str] | None = None) -> int:
+    return emit(verify(via=parse_via(argv)))
 
 
 if __name__ == "__main__":

@@ -158,7 +158,8 @@ python -m crypto_perp_bot.cli.main status --json-out
 
 - Default: `EXECUTION_MODE=paper` (env + config).
 - Paper matching engine simulates fills with fees.
-- `MexcClientStub` provides the future live interface; **`place_order` always raises**.
+- `MexcClientStub` is what the bot uses; **`place_order` always raises**.
+- Live venue client is **`MexcCcxtClient` (`ccxt.mexc`)** for place/cancel/positions — **not wired**, writes stay **LIVE LOCKED** until Pedro $ cap. Native HMAC is fee-verify diagnostic only.
 - Secrets: `.env` only (gitignored). `.env.example` has placeholders.  
   **Trade-only API key later; withdrawals OFF.**
 
@@ -167,7 +168,7 @@ python -m crypto_perp_bot.cli.main status --json-out
 - Maker **0.06%** (`0.0006`)
 - Taker **0.08%** (`0.0008`)
 - Fee-aware edge checks; skip if fees eat edge; 2× fee stress helper available.
-- Optional probe only (not H8b live): `python3 scripts/mexc_fee_verify.py` — see `docs/mexc-fee-verify.md` (RCA + Pedro write-unlock checklist). LIVE strategy stays locked. Writes on Pedro’s key still return **500** (OPEN-API write gate; GET/sign OK).
+- Optional probe only (not H8b live): `python3 scripts/mexc_fee_verify.py [--via=ccxt|native]` — see `docs/mexc-fee-verify.md`. Default **ccxt**. Pedro Mac: ccxt create/fill **OK** (taker ≈ 8.0 bps); native HMAC still **500** (request shape, not region). LIVE strategy stays locked.
 
 ## Risk rules (enforced in Order/Risk engine)
 
