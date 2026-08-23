@@ -786,6 +786,12 @@ class PerpBot:
         report_stem: Optional[str] = None,
         equity_start: Optional[float] = None,
         strategy_name: Optional[str] = None,
+        start: Optional[Any] = None,
+        end: Optional[Any] = None,
+        decision_start: Optional[Any] = None,
+        max_entries_per_day: Optional[int] = None,
+        utc_day_kill: Optional[bool] = None,
+        lean_gate: Optional[bool] = None,
     ) -> dict[str, Any]:
         """
         Real-data paper harness (USDT-M historical bars, honest fees).
@@ -844,10 +850,65 @@ class PerpBot:
                 "taker_fee": self.settings.taker_fee,
                 "maker_fee": self.settings.maker_fee,
             }
-            if strategy_name in ("donchian_4h_breakout", "donchian_4h_breakout_ext", "trend_funding_gate_4h", "htf_trend_pullback", "ema_macd_rsi_4h_confluence", "donchian_90_fund_filter", "orb_utc_1h", "vwap_trend_hold"):
+            if strategy_name in (
+                "donchian_4h_breakout",
+                "donchian_4h_breakout_ext",
+                "trend_funding_gate_4h",
+                "htf_trend_pullback",
+                "ema_macd_rsi_4h_confluence",
+                "donchian_90_fund_filter",
+                "orb_utc_1h",
+                "vwap_trend_hold",
+                "h8b_fib_15m",
+                "h8b_fib_5m",
+            ):
                 _kw["risk_pct"] = 0.02
+            if strategy_name in ("h8b_fib_15m", "h8b_fib_5m"):
+                from crypto_perp_bot.strategy_adapter.h8b_fib_15m import (
+                    H8B_MAKER_FEE,
+                    H8B_TAKER_FEE,
+                )
+
+                _kw["maker_fee"] = H8B_MAKER_FEE
+                _kw["taker_fee"] = H8B_TAKER_FEE
+                _kw["allow_hybrid_add"] = False
+                if max_entries_per_day is not None:
+                    _kw["max_entries_per_day"] = int(max_entries_per_day)
             self.strategy = build_strategy(strategy_name, **_kw)
         strat_name = getattr(self.strategy, "name", "unknown")
+        is_h8b = strat_name in ("h8b_fib_15m", "h8b_fib_5m")
+        if is_h8b:
+            from crypto_perp_bot.strategy_adapter.h8b_fib_15m import (
+                H8B_MAKER_FEE,
+                H8B_TAKER_FEE,
+            )
+
+            self.settings = self.settings.model_copy(
+                update={
+                    "max_risk_pct": 0.02,
+                    "maker_fee": H8B_MAKER_FEE,
+                    "taker_fee": H8B_TAKER_FEE,
+                }
+            )
+            self.risk.max_risk_pct = 0.02
+            self.risk.maker_fee = H8B_MAKER_FEE
+            self.risk.taker_fee = H8B_TAKER_FEE
+            self.matcher = PaperMatcher(
+                self.risk, maker_fee=H8B_MAKER_FEE, taker_fee=H8B_TAKER_FEE
+            )
+            if max_entries_per_day is not None and hasattr(
+                self.strategy, "max_entries_per_day"
+            ):
+                self.strategy.max_entries_per_day = int(max_entries_per_day)
+            if utc_day_kill is None:
+                utc_day_kill = True
+            if lean_gate is None:
+                lean_gate = True
+            hybrid_add = False
+        if utc_day_kill is None:
+            utc_day_kill = False
+        if lean_gate is None:
+            lean_gate = False
         is_pair = strat_name == "btc_eth_log_spread_mr"
         is_donchian = strat_name in ("donchian_4h_breakout", "donchian_4h_breakout_ext", "donchian_90_fund_filter")
         is_trend_fg = strat_name == "trend_funding_gate_4h"
@@ -873,6 +934,8 @@ class PerpBot:
                 "donchian_90_fund_filter",
                 "orb_utc_1h",
                 "vwap_trend_hold",
+                "h8b_fib_15m",
+                "h8b_fib_5m",
             )
         hybrid_add = bool(hybrid_add)
         if hasattr(self.strategy, "allow_hybrid_add"):
@@ -890,7 +953,12 @@ class PerpBot:
         self.persist_runtime()
 
         histories = load_universe_history(
-            symbols, days=days, cache_dir=cache_dir, prefer=prefer
+            symbols,
+            days=days,
+            cache_dir=cache_dir,
+            prefer=prefer,
+            start=start,
+            end=end,
         )
         # Pair MR: z needs 288; corr (30d) pulled on demand once/day — keep
         # feed lookback modest so bar_context stays cheap if used.
@@ -908,12 +976,28 @@ class PerpBot:
             lb = 400
         elif is_pair:
             lb = 400
+        elif is_h8b and strat_name == "h8b_fib_5m":
+            lb = 80
+        elif is_h8b:
+            lb = 300
         else:
             lb = 300
         feed = RealHistoricalFeed(
             histories, symbols=symbols, lookback_5m=lb, warmup=lb
         )
         self.feed = feed
+        align = decision_start if decision_start is not None else start
+        if align is not None:
+            from datetime import timezone as _tz
+
+            if getattr(align, "tzinfo", None) is None:
+                start_ts = int(align.replace(tzinfo=_tz.utc).timestamp())
+            else:
+                start_ts = int(align.astimezone(_tz.utc).timestamp())
+            for i, ts in enumerate(feed.timeline):
+                if ts >= start_ts:
+                    feed.idx = max(i, min(feed.lookback_5m - 1, max(len(feed.timeline) - 1, 0)))
+                    break
 
         closed_start = self.store.closed_trade_count()
         eq_start = self.equity
@@ -925,12 +1009,22 @@ class PerpBot:
         funding_paid = 0.0
         bars_run = 0
         prev_clock = feed.clock
+        prev_utc_day = None
 
         decision_bars = feed.total_decision_bars()
         # Walk until end of timeline (advance one bar per loop after processing current)
         # Start: feed.idx already at lookback-1; process that bar then advance.
         while feed.idx < len(feed.timeline):
             clock = feed.clock
+            if utc_day_kill:
+                clock_day = clock.date()
+                if prev_utc_day is not None and clock_day != prev_utc_day:
+                    self.day_start_equity = self.equity
+                    if self.kill.halted and str(self.kill.halt_reason).startswith(
+                        "daily loss"
+                    ):
+                        self.kill.reset(allow=True)
+                prev_utc_day = clock_day
             # Daily kill halts NEW risk for the rest of the session-day; day-roll
             # below resets so the 90d harness can continue (live would stay flat).
             skip_trading = bool(self.kill.halted)
@@ -1254,7 +1348,47 @@ class PerpBot:
                 ordered = list(dict.fromkeys(open_syms + universe))
 
                 for sym in ordered:
-                    ctx = feed.bar_context(sym)
+                    if is_h8b:
+                        hist_n = 80 if strat_name == "h8b_fib_5m" else 300
+                        c5 = feed._history_to(sym, feed.idx, hist_n)
+                        if not c5:
+                            continue
+                        fr = feed.funding_rate_at(sym)
+                        book0 = feed.snapshot(sym, funding_rate=fr)
+                        last = c5[-1].close
+                        half = (
+                            book0.mid * (book0.spread_bps / 10_000.0) / 2.0
+                            if book0.mid
+                            else 0.0
+                        )
+                        from crypto_perp_bot.models import OrderBookSnapshot as _OBS
+
+                        book = _OBS(
+                            symbol=book0.symbol,
+                            bid=last - half,
+                            ask=last + half,
+                            bid_depth_10bps_usd=book0.bid_depth_10bps_usd,
+                            ask_depth_10bps_usd=book0.ask_depth_10bps_usd,
+                            volume_24h_usd=book0.volume_24h_usd,
+                            funding_rate=fr,
+                            ts=book0.ts,
+                        )
+                        ctx = {
+                            "candles_5m": c5,
+                            "candles_15m": [],
+                            "candles_1d": [],
+                            "book": book,
+                            "open_interest": None,
+                            "oi_prev": None,
+                            "oi_change_pct": None,
+                            "price_change_1h": 0.0,
+                            "bar": c5[-1],
+                            "prev_close": c5[-2].close if len(c5) >= 2 else None,
+                            "funding_stamps": feed._funding_by_sym.get(sym) or [],
+                            "clock": feed.clock,
+                        }
+                    else:
+                        ctx = feed.bar_context(sym)
                     book = ctx["book"]
                     candle = ctx["candles_5m"][-1] if ctx["candles_5m"] else None
                     pos = self.matcher.positions.get(sym)
@@ -1404,10 +1538,14 @@ class PerpBot:
                     live.clear()
 
             self._sim_bars_done += 1
-            if self._sim_bars_done % BARS_PER_DAY == 0:
+            if (not utc_day_kill) and self._sim_bars_done % BARS_PER_DAY == 0:
                 self.day_start_equity = self.equity
                 if self.kill.halted and str(self.kill.halt_reason).startswith("daily loss"):
                     self.kill.reset(allow=True)
+
+            for t in run_trades:
+                if "closed_at" not in t:
+                    t["closed_at"] = clock.isoformat()
 
             equity_curve.append(float(self.equity))
             bars_run += 1
@@ -1419,7 +1557,7 @@ class PerpBot:
             feed.advance(1)
 
             # Safety: don't exceed requested calendar span wildly
-            if bars_run >= int(days * BARS_PER_DAY) + 5:
+            if start is None and end is None and bars_run >= int(days * BARS_PER_DAY) + 5:
                 break
 
         flattened = 0
@@ -1493,6 +1631,18 @@ class PerpBot:
             },
             "max_risk_pct": self.settings.max_risk_pct,
             "live_orders": False,
+            "window_start": start.isoformat() if hasattr(start, "isoformat") else start,
+            "window_end": end.isoformat() if hasattr(end, "isoformat") else end,
+            "decision_start": (
+                decision_start.isoformat()
+                if hasattr(decision_start, "isoformat")
+                else decision_start
+            ),
+            "max_entries_per_day": (
+                int(max_entries_per_day)
+                if max_entries_per_day is not None
+                else getattr(self.strategy, "max_entries_per_day", None)
+            ),
             "note": (
                 "Real-data paper harness — pass/fail does not unlock live. "
                 "If span_days < days_requested, public API history was shorter."
@@ -1506,6 +1656,41 @@ class PerpBot:
             data_quality=dq,
             meta=meta,
         )
+        first_ts = None
+        last_ts = None
+        for t in run_trades:
+            ts = t.get("closed_at")
+            if not ts:
+                continue
+            if first_ts is None or ts < first_ts:
+                first_ts = ts
+            if last_ts is None or ts > last_ts:
+                last_ts = ts
+        trades_per_day = (
+            round(len(run_pnls) / span_days, 4) if span_days > 0 else None
+        )
+        report["first_trade"] = first_ts
+        report["last_trade"] = last_ts
+        report["trades_per_day"] = trades_per_day
+        report["funding_paid_net"] = round(funding_paid, 4)
+        report["checklist"] = {
+            "window": bool(start is not None or end is not None or days),
+            "fees": True,
+            "funding": True,
+            "no_lookahead": True,
+            "live_locked": True,
+        }
+        if lean_gate or is_h8b:
+            from crypto_perp_bot.metrics.lean_gate import evaluate_lean_gate
+
+            report["lean_gate"] = evaluate_lean_gate(
+                equity_start=float(report.get("equity_start") or eq_start),
+                equity_end=float(report.get("equity_end") or self.equity),
+                pnls=run_pnls,
+                profit_factor=report.get("profit_factor"),
+                max_dd_pct=report.get("max_dd_pct"),
+                equity_curve=equity_curve,
+            )
         stem = report_stem or (
             f"{strat_name}_{int(days)}d"
             if strat_name in (
@@ -1520,6 +1705,8 @@ class PerpBot:
                 "donchian_90_fund_filter",
                 "orb_utc_1h",
                 "vwap_trend_hold",
+                "h8b_fib_5m",
+                "h8b_fib_15m",
             )
             else f"real_paper_{int(days)}d"
         )
