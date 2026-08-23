@@ -303,13 +303,37 @@ class MexcCcxtBroker(MexcClientInterface):
             return s.split("/")[0] + "USDT"
         return s.replace(":USDT", "").replace("/", "") or LIVE_SYMBOL
 
+    @staticmethod
+    def _row_side_raw(row: dict[str, Any]) -> Any:
+        info = row.get("info") if isinstance(row.get("info"), dict) else {}
+        if row.get("side") not in (None, ""):
+            return row.get("side")
+        return info.get("side") or info.get("positionType")
+
     def _ui_side(self, side: Any) -> str:
-        s = str(side or "").lower()
-        if s in ("buy", "long"):
+        """Position side for the phone UI: long (Buy) or short (Sell).
+
+        MEXC contract order side: 1 open long, 2 close short, 3 open short, 4 close long.
+        """
+        s = str(side or "").strip().lower()
+        if s in ("1", "4", "buy", "long", "open_long", "openlong", "close_long", "closelong"):
             return "long"
-        if s in ("sell", "short"):
+        if s in ("2", "3", "sell", "short", "open_short", "openshort", "close_short", "closeshort"):
             return "short"
-        return s or "long"
+        return "long"
+
+    def _fill_action(self, side: Any) -> str:
+        """Buy vs sell of the venue fill — used to pair entry with the opposite exit."""
+        s = str(side or "").strip().lower()
+        if s in ("1", "2", "buy"):
+            return "buy"
+        if s in ("3", "4", "sell"):
+            return "sell"
+        if s in ("long", "open_long", "openlong"):
+            return "buy"
+        if s in ("short", "open_short", "openshort"):
+            return "sell"
+        return s or "buy"
 
     def _ui_when(self, value: Any) -> str:
         if value is None or value == "":
@@ -388,7 +412,7 @@ class MexcCcxtBroker(MexcClientInterface):
         return {
             "id": tid,
             "symbol": self._venue_sym(str(exit_row.get("symbol") or entry_row.get("symbol") or "")),
-            "side": self._ui_side(entry_row.get("side")),
+            "side": self._ui_side(self._row_side_raw(entry_row)),
             "entry": entry_px,
             "exit": exit_px,
             "pnl": self._fill_pnl(exit_row) or self._fill_pnl(entry_row),
@@ -413,7 +437,7 @@ class MexcCcxtBroker(MexcClientInterface):
         return {
             "id": row.get("id"),
             "symbol": self._venue_sym(str(row.get("symbol") or "")),
-            "side": self._ui_side(row.get("side")),
+            "side": self._ui_side(self._row_side_raw(row)),
             "entry": entry_px,
             "exit": px,
             "pnl": self._fill_pnl(row),
@@ -431,7 +455,7 @@ class MexcCcxtBroker(MexcClientInterface):
             qty = abs(float(pos.get("contracts") or 0))
             if qty <= 0:
                 continue
-            side = self._ui_side(pos.get("side"))
+            side = self._ui_side(self._row_side_raw(pos))
             upnl = pos.get("unrealizedPnl")
             if upnl is None:
                 upnl = pos.get("unrealized_pnl") or 0
@@ -483,12 +507,12 @@ class MexcCcxtBroker(MexcClientInterface):
         used: set[int] = set()
         for row in ordered:
             sym = self._venue_sym(str(row.get("symbol") or ""))
-            side = self._ui_side(row.get("side"))
+            action = self._fill_action(self._row_side_raw(row))
             prev = pending.get(sym)
             if prev is None:
                 pending[sym] = row
                 continue
-            if self._ui_side(prev.get("side")) != side:
+            if self._fill_action(self._row_side_raw(prev)) != action:
                 paired.append(self._closed_fill_row(entry_row=prev, exit_row=row))
                 used.add(id(prev))
                 used.add(id(row))
