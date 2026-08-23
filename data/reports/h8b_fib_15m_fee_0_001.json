@@ -1,0 +1,217 @@
+{
+  "generated_at": "2026-08-23T01:45:15.887113+00:00",
+  "equity_start": 1000.0,
+  "equity_end": 1589.928,
+  "pnl_total": 589.928,
+  "trade_count": 52,
+  "win_rate": 0.6731,
+  "expectancy": 11.3324,
+  "expectancy_2x_fee_stress": 10.8539,
+  "sharpe": 6.1472,
+  "sharpe_reason": "ok",
+  "max_dd_dollars": 87.9147,
+  "max_dd_pct": 0.072268,
+  "max_dd_reason": "ok",
+  "profit_factor": 2.6542,
+  "profit_factor_reason": "ok",
+  "fee_drag_pct": 0.0188,
+  "fees_total": 24.8814,
+  "per_symbol": {
+    "BTCUSDT": {
+      "trade_count": 52,
+      "expectancy": 11.3324,
+      "win_rate": 0.6731,
+      "sharpe_stub": 6.1472,
+      "pnl_total": 589.2833,
+      "fees_total": 24.8814
+    }
+  },
+  "combined": {
+    "trade_count": 52,
+    "pnl_total": 589.928,
+    "expectancy": 11.3324,
+    "win_rate": 0.6731,
+    "sharpe": 6.1472,
+    "max_dd_pct": 0.072268,
+    "profit_factor": 2.6542
+  },
+  "data_quality": {
+    "timeline_bars": 52416,
+    "symbols": [
+      "BTCUSDT"
+    ],
+    "source": "binance_usdm",
+    "per_symbol": {
+      "BTCUSDT": {
+        "source": "binance_usdm",
+        "bars_5m": 52416,
+        "span_days": 181.99652777777777,
+        "oi_known": false,
+        "oi_coverage": 0.0,
+        "funding_coverage": 0.9248,
+        "gap_bars_5m": 0,
+        "funding_stamps": 504
+      }
+    },
+    "oi_coverage": {
+      "BTCUSDT": 0.0
+    },
+    "funding_coverage": {
+      "BTCUSDT": 0.9248
+    },
+    "gaps": {
+      "BTCUSDT": 0
+    },
+    "oi_known": false,
+    "notes": [
+      "historical OI often unavailable on public REST \u2014 oi_known=false",
+      "data_source=binance_usdm"
+    ]
+  },
+  "meta": {
+    "days_requested": 179.99998842592592,
+    "span_days": 181.9965,
+    "symbols": [
+      "BTCUSDT"
+    ],
+    "data_sources": {
+      "BTCUSDT": "binance_usdm"
+    },
+    "fixed_leverage": 3.0,
+    "max_positions": 1,
+    "staged_unlocks": false,
+    "hybrid_add": false,
+    "strategy": "h8b_fib_15m",
+    "pair_mode": false,
+    "pair_rounds": 0,
+    "data_prefer": "binance_usdm",
+    "funding_paid_net": -0.6447,
+    "bars_run": 51840,
+    "decision_bars_available": 51840,
+    "flattened_at_end": 0,
+    "halted": false,
+    "halt_reason": "",
+    "fees": {
+      "maker": 0.0,
+      "taker": 0.0001,
+      "exit_slip_bp": 0.0,
+      "entry_taker_gap_slip_bp": 0.0001,
+      "stop_exits_force_taker": true
+    },
+    "max_risk_pct": 0.02,
+    "live_orders": false,
+    "window_start": "2026-02-14T00:00:00+00:00",
+    "window_end": "2026-08-14T23:59:59+00:00",
+    "decision_start": "2026-02-16T00:00:00+00:00",
+    "max_entries_per_day": 1,
+    "fill_on_signal": true,
+    "fill_rule": "signal_15m_maker",
+    "data_source": "binance_usdm",
+    "note": "Real-data paper harness \u2014 pass/fail does not unlock live. If span_days < days_requested, public API history was shorter."
+  },
+  "reasons": {
+    "expectancy": "ok",
+    "win_rate": "ok",
+    "expectancy_2x": "ok"
+  },
+  "gate": {
+    "passed": false,
+    "unlocks_live": false,
+    "checks": {
+      "closes_ge_100": false,
+      "sharpe_ge_1": true,
+      "max_dd_le_15pct": true,
+      "profit_factor_ge_1_3": true,
+      "expectancy_2x_fee_stress_gt_0": true
+    },
+    "thresholds": {
+      "min_closes": 100,
+      "min_sharpe": 1.0,
+      "max_dd_pct": 0.15,
+      "min_profit_factor": 1.3,
+      "expectancy_2x_fee_stress": ">0"
+    },
+    "note": "Pass/fail does NOT unlock live trading."
+  },
+  "first_trade": "2026-02-17T02:10:00+00:00",
+  "last_trade": "2026-07-07T05:10:00+00:00",
+  "trades_per_day": 0.2857,
+  "funding_paid_net": -0.6447,
+  "checklist": {
+    "window": true,
+    "window_le_aug14": true,
+    "fees": true,
+    "funding": true,
+    "no_lookahead": true,
+    "live_locked": true
+  },
+  "lean_gate": {
+    "passed": true,
+    "unlocks_live": false,
+    "checks": {
+      "net_plus": true,
+      "pf_ge_1_25": true,
+      "dd_le_20pct": true,
+      "trades_ge_20": true,
+      "top1_le_25pct": true,
+      "not_death_miracle": true
+    },
+    "top1_win_share": 0.0835,
+    "death_miracle": false,
+    "thresholds": {
+      "min_trades": 20,
+      "min_profit_factor": 1.25,
+      "max_dd_pct": 0.2,
+      "max_top1_win_share": 0.25,
+      "net_plus": true,
+      "death_miracle": false
+    },
+    "note": "Lean PASS/FAIL does NOT unlock live trading."
+  },
+  "report_paths": {
+    "json": "/workspace/data/reports/h8b_fib_15m_fee_0_001.json",
+    "markdown": "/workspace/data/reports/h8b_fib_15m_fee_0_001.md",
+    "latest_json": "/workspace/data/reports/real_paper_latest.json",
+    "latest_markdown": "/workspace/data/reports/real_paper_latest.md"
+  },
+  "equity_curve_summary": {
+    "points": 51841,
+    "start": 1000.0,
+    "end": 1589.928,
+    "min": 996.3233,
+    "max": 1621.4595
+  },
+  "pass_fail": {
+    "passed": false,
+    "unlocks_live": false,
+    "checks": {
+      "closes_ge_100": false,
+      "sharpe_ge_1": true,
+      "max_dd_le_15pct": true,
+      "profit_factor_ge_1_3": true,
+      "expectancy_2x_fee_stress_gt_0": true
+    },
+    "thresholds": {
+      "min_closes": 100,
+      "min_sharpe": 1.0,
+      "max_dd_pct": 0.15,
+      "min_profit_factor": 1.3,
+      "expectancy_2x_fee_stress": ">0"
+    },
+    "note": "Pass/fail does NOT unlock live trading."
+  },
+  "data_source": {
+    "BTCUSDT": "binance_usdm"
+  },
+  "days_requested": 179.99998842592592,
+  "days_available": 181.9965,
+  "days_shorter_than_requested": false,
+  "bars_run": 51840,
+  "live_orders": false,
+  "feed_note": "Real-data paper harness \u2014 pass/fail does not unlock live. If span_days < days_requested, public API history was shorter.",
+  "fee_schedule": {
+    "maker": 0.0,
+    "taker": 0.0001,
+    "label": "h8b_fib_15m_fee_0_001"
+  }
+}

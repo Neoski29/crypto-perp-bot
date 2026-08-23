@@ -27,10 +27,13 @@ class PaperMatcher:
         risk: RiskEngine,
         maker_fee: float = MAKER_FEE,
         taker_fee: float = TAKER_FEE,
+        exit_slip_bp: float = 0.0,
     ) -> None:
         self.risk = risk
         self.maker_fee = maker_fee
         self.taker_fee = taker_fee
+        # Optional extra slip on taker/stop exits (H8b paper: 1 bp).
+        self.exit_slip_bp = float(exit_slip_bp)
         self.fills: list[Fill] = []
         self.positions: dict[str, Position] = {}
         self.fills.clear()
@@ -46,13 +49,21 @@ class PaperMatcher:
     ) -> tuple[float, bool]:
         """Returns (price, is_maker_fill). Accepts candle= or bar=."""
         c = candle if candle is not None else bar
+        limit = getattr(intent, "limit_price", None)
+        meta = getattr(intent, "meta", None) or {}
+        if meta.get("fill_on_signal") and limit:
+            return float(limit), True
         plan = plan_limit_mid_fill(
             intent.side,
             book,
             c,
             want_maker=bool(intent.is_maker),
             prev_close=prev_close,
+            limit_price=limit,
+            require_touch=bool(limit),
         )
+        if not plan.filled:
+            return 0.0, False
         return plan.price, plan.is_maker
 
     def try_open(
@@ -74,6 +85,8 @@ class PaperMatcher:
         px, maker_fill = self._fill_price(
             intent, book, candle=candle, bar=bar, prev_close=prev_close
         )
+        if px <= 0:
+            return False, "limit_not_touched", None, None
         qty = intent.size_usd / px if px > 0 else 0.0
         fee = intent.size_usd * fee_rate(maker_fill, self.maker_fee, self.taker_fee)
         fill = Fill(
@@ -215,7 +228,11 @@ class PaperMatcher:
         if book is None:
             px = pos.avg_entry
         else:
-            px = book.bid if pos.side == Side.LONG else book.ask
+            slip = self.exit_slip_bp if self.exit_slip_bp > 0 else 0.0
+            if pos.side == Side.LONG:
+                px = book.bid * (1.0 - slip)
+            else:
+                px = book.ask * (1.0 + slip)
         notional = px * pos.total_size
         fee = notional * self.taker_fee
         fill = Fill(

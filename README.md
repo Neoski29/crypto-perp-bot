@@ -1,18 +1,55 @@
 # crypto-perp-bot
 
-Paper-first **USDT-M perpetual** daytrading/scalping bot.  
-**No live order placement.** Live MEXC is stubbed until paper gate + human sign-off.
+Paper-first **USDT-M perpetual** bot with a **gated H8b live** path.
+
+**LIVE CAPS (do not violate):** `ccxt.mexc` swap only · H8b `signal_15m_maker` / BTCUSDT only · risk **2%** live equity · lev **≤3× isolated** · daily **−3%** kill · **max 1 / UTC day** · stop fib786 **≥0.4%** · TP **+2.5R** · BE@+1R · time-stop **90m** · fees maker **0.06%** / taker **0.08%** · **withdraw never**.
+
+**Deposit cleared** (reported $1076.30). Live `can_enter` is **true** · `reason=armed_awaiting_signal` when Mac `fetch_balance` equity ≥ **$1000**. Per-signal skip is `skip_insufficient_margin` on the actual stop. Still 2% / lev≤3× / ccxt only / no smoke. Cloud has **no keys** — code only.
+
+Details: [`docs/H8b-LIVE-CAPS.md`](docs/H8b-LIVE-CAPS.md) · Mac overnight: [`docs/H8b-LIVE-MAC.md`](docs/H8b-LIVE-MAC.md).
 
 
-## Paper watch UI (Mac)
+## Paper watch UI (Mac) — H8b live paper
+
+Multi-day **H8b** paper on **BTCUSDT** (public 5m → signals → **simulated fills**).
+**LIVE LOCKED** — no real MEXC / Binance orders, no wallet transfer.
 
 1. `git clone https://github.com/Neoski29/crypto-perp-bot.git && cd crypto-perp-bot`
 2. `python3 -m venv .venv && source .venv/bin/activate`
 3. `pip install -e .`
 4. `perp-bot dashboard` → opens **http://127.0.0.1:8787**
+5. Tap **Start H8b paper**. Leave the window open (or restart later — positions / pause persist).
 
-One screen: big **Account value** + **Profit today**, **PAPER** / **LIVE LOCKED**, open trades, recent fills.
-If empty, tap **Start demo paper**. No live trading.
+One screen: **H8b** / **PAPER** / **LIVE LOCKED**, account value, profit today, open trades, pending fib618 limit, recent fills.
+Venue is labeled (Binance USDM `BTCUSDT.P` public 5m, or OKX if Binance is blocked).
+Pause stops new entries; **Exit** closes paper trades only. Transfer-to-wallet stays disabled.
+
+Rules: `docs/H8b-BTCUSDT-15m-fib-maker-reclaim.md`. Same command after a Mac reboot resumes the paper book from SQLite.
+
+## H8b live (Mac always-on)
+
+```bash
+# Trade-only key in .env (withdrawals OFF). Then:
+caffeinate -dims ./scripts/run_h8b_live.sh
+# or:
+perp-bot live start --live-orders --with-dashboard
+perp-bot live status
+perp-bot live pause
+perp-bot live flatten
+```
+
+`create_order` stays gated until equity ≥ **$1000**. After that, a setup is skipped only if **that** stop is &lt;0.4% or **that** 2% margin &gt; avail. Phone: same Wi‑Fi as the Mac — the script prints the LAN URL. See `docs/H8b-LIVE-MAC.md`.
+
+### Mac SSL (`CERTIFICATE_VERIFY_FAILED`)
+
+The dashboard public 5m client uses **certifi** automatically (`pip install -e .` is enough). If a python.org / Homebrew Python still fails issuer checks:
+
+- python.org installer: run `Install Certificates.command` in `/Applications/Python 3.x/`
+- or one-liner in the same venv, then restart the dashboard:
+
+```bash
+export SSL_CERT_FILE="$(python3 -c 'import certifi; print(certifi.where())')"
+```
 
 ## Stretch metrics vs risk
 
@@ -28,7 +65,7 @@ Required before considering live (not implemented here):
 | DD limit enforced | Daily loss circuit breaker + 1% risk/trade |
 | 2× fee stress path | `edge_survives_fees(..., stress_mult=2)` |
 | Kill switch tested | Flatten all + halt; revoke-API-key stub |
-| Live orders | **Disabled** (`MexcClientStub.place_order` raises) |
+| Live orders | **H8b only** via `MexcCcxtBroker` (`ccxt.mexc` swap). Stub still raises. Gated by $1000 equity floor + per-signal margin/stop. |
 
 ## Quick start
 
@@ -140,9 +177,9 @@ python -m crypto_perp_bot.cli.main status --json-out
 
 - Default: `EXECUTION_MODE=paper` (env + config).
 - Paper matching engine simulates fills with fees.
-- `MexcClientStub` provides the future live interface; **`place_order` always raises**.
-- Secrets: `.env` only (gitignored). `.env.example` has placeholders.  
-  **Trade-only API key later; withdrawals OFF.**
+- `MexcClientStub.place_order` still raises (paper / tests).
+- Live H8b: `EXECUTION_MODE=live` on the Mac + trade-only keys + `perp-bot live start --live-orders`. Broker is **`MexcCcxtBroker` (ccxt.mexc swap, certifi SSL)**. Withdraw/transfer raise.
+- Secrets: `.env` only (gitignored). Cloud has no keys — no live orders from CI/agents.
 
 ## Fees (MEXC API rates, not UI promo)
 
@@ -174,19 +211,20 @@ python -m crypto_perp_bot.cli.main status --json-out
 
 ## Default strategy
 
-Paper default is **`vwap_funding_ab`** (`VwapFundingStrategy`): Setup A (5m VWAP reclaim) and Setup B (funding fade), with OI traps, ATR stops/trail meta, and maker-preferring intents. `PlaceholderMomentumStrategy` remains importable for smoke. Live orders stay disabled.
+Dashboard **Start** runs **H8b** (`h8b_fib_15m`) on BTCUSDT live paper (15m fib-hold maker reclaim). CLI `paper-run` / random-walk smoke still default to **`vwap_funding_ab`**. Live exchange path is **H8b `signal_15m_maker` only** (`perp-bot live`).
 
 ## Architecture
 
 ```
-market_data/      paper feed + universe gates
-strategy_adapter/ StrategyAdapter + VwapFundingStrategy `vwap_funding_ab` (Setup A VWAP reclaim / Setup B funding fade + OI gates); PlaceholderMomentumStrategy kept for smoke
+market_data/      paper feed + public 5m (certifi) + universe gates
+strategy_adapter/ H8b 15m maker (live) + paper strategies
 risk_engine/      all hard gates
-execution/        PaperMatcher + MexcClientStub
+live/             LIVE CAPS + H8b always-on runner ($1000 floor + per-signal skip)
+execution/        PaperMatcher + MexcClientStub + MexcCcxtBroker (ccxt.mexc swap)
 learning_loop/    30 closes OR 3 days; one variable; reject risk-weaken
-persistence/      SQLite (closed trades, learning, open positions + trail `_live`)
-kill_switch/      flatten + halt + revoke stub
-cli/              status / scan / smoke / paper-run / sim / kill
+persistence/      SQLite (paper + live session meta)
+kill_switch/      pause / flatten / daily −3%
+cli/              paper + `live start|status|pause|flatten` + dashboard
 ```
 
 ## Learning loop
@@ -204,5 +242,5 @@ cli/              status / scan / smoke / paper-run / sim / kill
 ## Safety
 
 - No sandwich/MEV code.
-- No live orders.
-- Kill path stubs API-key revoke for future live ops.
+- Live orders: H8b / ccxt.mexc / HARD CAPS only. Withdraw never.
+- Cloud: no secrets, no `create_order`.

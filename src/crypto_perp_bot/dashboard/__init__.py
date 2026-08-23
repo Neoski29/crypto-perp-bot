@@ -1,4 +1,4 @@
-"""Thin paper dashboard (local browser). No live trading."""
+"""Mac dashboard — H8b paper + optional live watch (create_order gated)."""
 
 from crypto_perp_bot.dashboard.server import run_dashboard
 

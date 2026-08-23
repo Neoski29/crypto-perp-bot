@@ -9,6 +9,8 @@ from .ema_macd_rsi_4h_confluence import EmaMacdRsi4hConfluence
 from .donchian_90_fund_filter import Donchian90FundFilter
 from .orb_utc_1h import OrbUtc1h
 from .vwap_trend_hold import VwapTrendHold
+from .h8b_fib_15m import H8bFib15m
+from .h8b_fib_5m import H8bFib5m
 from .funding_extreme_fade import FundingExtremeFade
 from .placeholder import PlaceholderMomentumStrategy
 from .vwap_funding import (
@@ -31,6 +33,8 @@ STRATEGIES = {
     Donchian90FundFilter.name: Donchian90FundFilter,
     OrbUtc1h.name: OrbUtc1h,
     VwapTrendHold.name: VwapTrendHold,
+    H8bFib15m.name: H8bFib15m,
+    H8bFib5m.name: H8bFib5m,
     PlaceholderMomentumStrategy.name: PlaceholderMomentumStrategy,
 }
 
@@ -131,6 +135,18 @@ def build_strategy(name: str, **kwargs):
             "risk_pct",
         }
         kwargs = {k: v for k, v in kwargs.items() if k in allowed}
+    elif cls is H8bFib15m or cls is H8bFib5m:
+        allowed = {
+            "leverage",
+            "taker_fee",
+            "maker_fee",
+            "allow_hybrid_add",
+            "size_usd",
+            "risk_pct",
+            "max_entries_per_day",
+            "fill_on_signal",
+        }
+        kwargs = {k: v for k, v in kwargs.items() if k in allowed}
     return cls(**kwargs)
 
 
@@ -149,6 +165,8 @@ __all__ = [
     "Donchian90FundFilter",
     "OrbUtc1h",
     "VwapTrendHold",
+    "H8bFib15m",
+    "H8bFib5m",
     "STRATEGIES",
     "build_strategy",
     "be_plus_fees_stop",

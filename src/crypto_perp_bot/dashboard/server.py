@@ -1,6 +1,6 @@
 """Simple paper watch UI — local browser on Mac.
 
-Open http://127.0.0.1:8787 — PAPER only, LIVE LOCKED.
+Open http://127.0.0.1:8787 — H8b PAPER only, LIVE LOCKED.
 """
 
 from __future__ import annotations
@@ -9,23 +9,28 @@ import json
 import os
 import threading
 import webbrowser
-from datetime import datetime, timedelta, timezone
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlparse
 
+from crypto_perp_bot.dashboard.lan import configured_token, dashboard_urls, token_ok
+from crypto_perp_bot.paper_live import H8bPaperSession, get_session
 
-def _bot():
+_INCLUDE_LIVE = False
+_LIVE_SESSION = None
+
+
+def _session() -> H8bPaperSession:
     os.environ.setdefault("EXECUTION_MODE", "paper")
-    from crypto_perp_bot.bot import PerpBot
-
-    return PerpBot()
+    return get_session()
 
 
 def _snapshot() -> dict[str, Any]:
-    bot = _bot()
+    session = _session()
+    bot = session.bot
     st = bot.status()
+    extra = session.snapshot_extra()
     fills = bot.store.list_closed_trades(n=30)
     pnls = bot.store.list_closed_pnls_chrono()
     eq0 = float(bot.settings.paper_equity)
@@ -35,9 +40,14 @@ def _snapshot() -> dict[str, Any]:
     if abs(curve[-1] - float(st["equity"])) > 1e-6:
         curve.append(float(st["equity"]))
     day_pnl = float(st["equity"]) - float(st["day_start_equity"])
+    from crypto_perp_bot.live.caps import computed_book_flag
+
+    live = _live_snapshot() if _INCLUDE_LIVE else None
+    book = (live or {}).get("computed_book") or computed_book_flag()
     return {
         "paper": True,
         "live_locked": True,
+        "strategy": extra.get("strategy") or "H8b",
         "equity": round(float(st["equity"]), 2),
         "day_start": round(float(st["day_start_equity"]), 2),
         "profit_today": round(day_pnl, 2),
@@ -47,121 +57,74 @@ def _snapshot() -> dict[str, Any]:
         "halted": bool(st.get("halted")),
         "paused": bool(st.get("halted")),
         "pause_reason": st.get("halt_reason") or "",
-        "mode": st.get("execution_mode") or "paper",
+        "mode": "paper",
         "db_path": str(bot.store.db_path),
+        **extra,
+        "computed_book": book,
+        "can_enter": bool((live or {}).get("can_enter")) if live else False,
+        "live": live,
     }
 
 
+def start_h8b_paper() -> dict[str, Any]:
+    """Start / resume multi-day H8b live paper (public 5m + simulated fills)."""
+    return _session().start()
+
+
 def seed_demo() -> dict[str, Any]:
-    """Write a clear demo paper history so first open isn't empty."""
-    bot = _bot()
-    store = bot.store
-    # Reset to a clean demo book
-    store.clear_open_positions()
-    with store._connect() as conn:
-        conn.execute("DELETE FROM closed_trades")
-        conn.execute(
-            "INSERT INTO bot_meta(key, value) VALUES(?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            ("closed_trade_count", "0"),
-        )
-
-    now = datetime.now(timezone.utc)
-    demo = [
-        ("BTCUSDT", "long", 64000.0, 64640.0, 0.02, 12.5, 1.2),
-        ("ETHUSDT", "short", 3400.0, 3360.0, 0.4, 15.2, 0.9),
-        ("BTCUSDT", "long", 65000.0, 64500.0, 0.015, -8.1, 1.0),
-        ("ETHUSDT", "long", 3300.0, 3370.0, 0.5, 34.0, 1.1),
-        ("BTCUSDT", "short", 66000.0, 65200.0, 0.01, 7.6, 0.8),
-        ("ETHUSDT", "long", 3450.0, 3510.0, 0.3, 17.4, 0.7),
-    ]
-    eq = 1000.0
-    for i, (sym, side, entry, exit_, size, pnl, fees) in enumerate(demo):
-        eq += pnl - fees
-        store.record_closed_trade(
-            {
-                "symbol": sym,
-                "side": side,
-                "entry": entry,
-                "exit": exit_,
-                "size": size,
-                "pnl": pnl - fees,  # net after fees already mixed; keep simple
-                "fees": fees,
-                "leverage": 3.0,
-                "closed_at": (now - timedelta(hours=6 - i)).isoformat(),
-                "meta": {"demo": True},
-            }
-        )
-    store.set_meta("equity", f"{eq:.4f}")
-    store.set_meta("day_start_equity", "1000.0")
-    # One open demo position
-    store.replace_open_positions(
-        [
-            {
-                "symbol": "BTCUSDT",
-                "side": "long",
-                "leverage": 3.0,
-                "trail_stop": 65500.0,
-                "profit_locked": False,
-                "add_count": 0,
-                "position_id": "demo-1",
-                "opened_at": now.isoformat(),
-                "legs": [
-                    {
-                        "entry_price": 66000.0,
-                        "size": 0.01,
-                        "stop_price": 65500.0,
-                        "opened_at": now.isoformat(),
-                    }
-                ],
-                "entry_fee": 0.5,
-                "live": {
-                    "demo": True,
-                    "entry": 66000.0,
-                    "effective_stop": 65500.0,
-                    "side": "long",
-                },
-                "updated_at": now.isoformat(),
-            }
-        ]
-    )
-    return {"ok": True, "equity": round(eq, 2), "fills": len(demo), "note": "Demo paper data loaded."}
-
+    """Back-compat alias — Start runs H8b paper, not RNG demo fills."""
+    return start_h8b_paper()
 
 
 def pause_trading() -> dict[str, Any]:
     """Stop new paper entries. Does not close open trades."""
-    bot = _bot()
-    bot.kill.trigger("paused from dashboard")
-    bot.persist_runtime()
-    return {"ok": True, "paused": True, "note": "New trades paused. Open trades stay open."}
+    return _session().pause()
 
 
 def resume_trading() -> dict[str, Any]:
-    bot = _bot()
-    bot.kill.reset(allow=True)
-    bot.persist_runtime()
-    return {"ok": True, "paused": False, "note": "Trading resumed (paper)."}
+    return _session().resume()
 
 
 def exit_position(symbol: str | None = None) -> dict[str, Any]:
     """Close one paper position, or all if symbol is None/empty."""
-    bot = _bot()
-    symbols = [symbol] if symbol else list(bot.matcher.positions.keys())
-    closed = []
-    for sym in symbols:
-        if sym not in bot.matcher.positions:
-            continue
-        book = bot.feed.snapshot(sym)
-        trade = bot._realize_close(sym, book, meta={"reason": "dashboard_exit"})
-        if trade:
-            closed.append({"symbol": sym, "pnl": trade.get("pnl")})
-    bot.persist_runtime()
-    return {
-        "ok": True,
-        "closed": closed,
-        "note": "Closed paper trade(s). No real money moved.",
-    }
+    return _session().exit_position(symbol)
+
+
+def _live_session():
+    global _LIVE_SESSION
+    if _LIVE_SESSION is not None:
+        return _LIVE_SESSION
+    from crypto_perp_bot.live.runner import get_live_session
+
+    _LIVE_SESSION = get_live_session()
+    return _LIVE_SESSION
+
+
+def _live_snapshot() -> dict[str, Any]:
+    try:
+        sess = _live_session()
+        extra = sess.snapshot_extra()
+        extra["ok"] = True
+        return extra
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def start_h8b_live() -> dict[str, Any]:
+    """Arm H8b live watch. create_order still gated (equity floor / per-signal / dry-run)."""
+    return _live_session().start()
+
+
+def pause_h8b_live() -> dict[str, Any]:
+    return _live_session().pause()
+
+
+def resume_h8b_live() -> dict[str, Any]:
+    return _live_session().resume()
+
+
+def flatten_h8b_live() -> dict[str, Any]:
+    return _live_session().flatten("dashboard flatten")
 
 
 _INDEX_HTML = r"""<!DOCTYPE html>
@@ -169,7 +132,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Paper Trading</title>
+<title>H8b Paper Trading</title>
 <style>
   :root {
     --bg:#0b1220; --card:#152035; --line:#243352; --fg:#f2f6fc; --muted:#9aa8c0;
@@ -191,6 +154,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   }
   .badge.paper { background:#12344a; color:var(--paper); border-color:#1f5f82; }
   .badge.lock { background:#3a2f12; color:var(--lock); border-color:#7a5b16; }
+  .badge.h8b { background:#1b2f1f; color:#9be7a8; border-color:#2f6b3a; }
   .hero {
     background:var(--card); border:1px solid var(--line); border-radius:20px;
     padding:26px 24px; margin-bottom:16px;
@@ -214,6 +178,19 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     appearance:none; border:0; border-radius:12px; padding:12px 16px;
     background:#1f6feb; color:white; font-weight:750; font-size:15px; cursor:pointer;
   }
+  @media (max-width: 640px) {
+    .equity { font-size:42px; }
+    .today { font-size:24px; }
+    .row button { width:100%; }
+    .wrap { padding:16px 12px 36px; }
+  }
+  .gate {
+    margin-top:10px; padding:12px 12px; border-radius:12px;
+    background:#1a2438; border:1px solid var(--line); font-variant-numeric:tabular-nums;
+  }
+  .gate .no { color:var(--lock); font-weight:800; }
+  .gate .yes { color:var(--good); font-weight:800; }
+  .gate div { margin:4px 0; font-size:14px; }
   button:hover { filter:brightness(1.06); }
   button.ghost { background:#243352; color:var(--fg); }
   button:disabled { opacity:.4; cursor:not-allowed; }
@@ -230,6 +207,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <body>
 <div class="wrap">
   <div class="badges">
+    <span class="badge h8b">H8b</span>
     <span class="badge paper">PAPER</span>
     <span class="badge lock">LIVE LOCKED</span>
   </div>
@@ -241,11 +219,13 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     <div class="equity" id="equity">—</div>
     <div class="label">Profit today</div>
     <div class="today" id="profit">—</div>
+    <div class="hint" id="statusLine" style="margin-top:12px">BTCUSDT · waiting to start</div>
   </div>
 
   <div class="card">
     <h2>Open trades</h2>
     <div id="opens"><div class="empty">None right now</div></div>
+    <div class="hint" id="pending" style="margin-top:8px"></div>
   </div>
 
   <div class="card">
@@ -262,7 +242,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   </div>
 
   <div class="row">
-    <button id="btnDemo" type="button">Start demo paper</button>
+    <button id="btnStart" type="button">Start H8b paper</button>
     <span class="hint" id="msg">Updates every few seconds</span>
   </div>
 
@@ -274,12 +254,32 @@ _INDEX_HTML = r"""<!DOCTYPE html>
       <button id="btnExitAll" type="button" class="ghost">Exit all open trades</button>
     </div>
     <div class="row">
-      <button type="button" disabled title="Not available in paper">Transfer profits to wallet</button>
-      <span class="hint">Coming when live is unlocked</span>
+      <button type="button" disabled title="Withdraw never">Transfer profits to wallet</button>
+      <span class="hint">Withdraw / transfer never — paper or live</span>
     </div>
   </details>
 
-  <footer>Fake money only · live trading stays off · local on your Mac</footer>
+  <div class="card" id="liveCard">
+    <h2>H8b live (ccxt.mexc) · HARD CAPS</h2>
+    <div class="hint" id="liveCaps">signal_15m_maker · 2% · lev≤3× isolated · daily −3% · max 1/UTC day · equity floor $1000 (deposit cleared) · no 1-contract smoke</div>
+    <div class="hint" id="liveStatus" style="margin-top:8px">ARM/WATCH OK. Live entries unlock when fetch_balance equity ≥ $1000.</div>
+    <div class="gate" id="liveGate">
+      <div><span class="no" id="canEnter">can_enter = …</span></div>
+      <div id="gateReason">reason = waiting for live equity</div>
+      <div id="gateNeed">margin_need = full 2% @ ≥0.4% / 3× (per setup)</div>
+      <div id="gateAvail">avail / equity from fetch_balance · floor = $1,000</div>
+      <div id="gateSmoke">1ctr ~$7.7 venue-ok · Trader forbids smoke / margin-cap</div>
+    </div>
+    <div class="row">
+      <button id="btnLiveArm" type="button">Arm H8b live watch</button>
+      <button id="btnLivePause" type="button" class="ghost">Pause live</button>
+      <button id="btnLiveResume" type="button" class="ghost">Resume live</button>
+      <button id="btnLiveFlatten" type="button" class="ghost">Flatten live</button>
+    </div>
+    <div class="hint" id="liveMsg">create_order gated. Phone: same Wi‑Fi as the Mac. No smoke 1-contract from this UI.</div>
+  </div>
+
+  <footer>Paper fills + live watch on your Mac · withdraw never · cloud has no keys</footer>
 </div>
 <script>
 function money(n){
@@ -302,7 +302,7 @@ function drawCurve(pts){
   ctx.clearRect(0,0,w,h);
   if(!pts||pts.length<2){
     ctx.fillStyle='#9aa8c0'; ctx.font='14px sans-serif';
-    ctx.fillText('No history yet — tap Start demo paper', 8, 28);
+    ctx.fillText('Waiting for H8b paper fills (public 5m · simulated only)', 8, 28);
     return;
   }
   const min=Math.min(...pts), max=Math.max(...pts), pad=10;
@@ -318,12 +318,31 @@ function render(d){
   ban.style.display = paused ? 'block' : 'none';
   document.getElementById('btnPause').disabled = paused;
   document.getElementById('btnResume').disabled = !paused;
+  const startBtn=document.getElementById('btnStart');
+  startBtn.disabled = !!d.running;
+  startBtn.textContent = d.running ? 'H8b paper running' : 'Start H8b paper';
 
   document.getElementById('equity').textContent = '$'+money(d.equity);
   const p=Number(d.profit_today||0);
   const pel=document.getElementById('profit');
   pel.textContent = (p>0?'+':'')+'$'+money(p);
   pel.className = 'today '+cls(p);
+
+  const venue=d.venue_label||d.venue||'public 5m';
+  const run=d.running?'watching live paper':'idle';
+  const bar=d.last_bar_ts?(' · last 5m '+String(d.last_bar_ts).replace('T',' ').slice(0,16)+' UTC'):'';
+  document.getElementById('statusLine').textContent =
+    'H8b · BTCUSDT · '+venue+' · '+run+bar;
+
+  const pending=d.pending_limits||[];
+  const pendEl=document.getElementById('pending');
+  if(pending.length){
+    const p0=pending[0];
+    pendEl.textContent = 'Paper limit resting: '+sideLabel(p0.side)+' '+p0.symbol+
+      ' @ '+money(p0.limit)+' (fib 61.8) · stop '+money(p0.stop);
+  } else {
+    pendEl.textContent = '';
+  }
 
   const opens=d.open_trades||[];
   const box=document.getElementById('opens');
@@ -344,7 +363,7 @@ function render(d){
   const fills=d.recent_fills||[];
   const tb=document.getElementById('fills');
   if(!fills.length){
-    tb.innerHTML='<tr><td colspan="4" class="empty">No fills yet — tap Start demo paper</td></tr>';
+    tb.innerHTML='<tr><td colspan="4" class="empty">No paper fills yet — watching the next closed 5m</td></tr>';
   } else {
     tb.innerHTML = fills.map(f=>{
       const pnl=Number(f.pnl||0);
@@ -354,21 +373,30 @@ function render(d){
     }).join('');
   }
   drawCurve(d.equity_curve||[]);
-  document.getElementById('msg').textContent = 'Updated '+new Date().toLocaleTimeString();
+  let msg='Updated '+new Date().toLocaleTimeString();
+  if(d.last_error) msg='Feed note: '+d.last_error;
+  document.getElementById('msg').textContent = msg;
 }
 async function tick(){
   try{
-    const r=await fetch('/api/snapshot'); render(await r.json());
+    const r=await fetch(withTok('/api/snapshot')); render(await r.json());
   }catch(e){ document.getElementById('msg').textContent='Waiting for server…'; }
 }
+const _tok = new URLSearchParams(location.search).get('token')||'';
+function withTok(url){
+  if(!_tok) return url;
+  return url + (url.indexOf('?')>=0?'&':'?') + 'token='+encodeURIComponent(_tok);
+}
 async function post(url, body){
-  const r=await fetch(url,{method:'POST', headers:{'Content-Type':'application/json'}, body: body?JSON.stringify(body):'{}'});
+  const headers={'Content-Type':'application/json'};
+  if(_tok) headers['X-Dashboard-Token']=_tok;
+  const r=await fetch(withTok(url),{method:'POST', headers, body: body?JSON.stringify(body):'{}'});
   return r.json();
 }
-document.getElementById('btnDemo').onclick = async ()=>{
-  document.getElementById('msg').textContent='Starting demo…';
-  const j=await post('/api/seed-demo');
-  document.getElementById('msg').textContent = j.note||'Demo ready';
+document.getElementById('btnStart').onclick = async ()=>{
+  document.getElementById('msg').textContent='Starting H8b paper…';
+  const j=await post('/api/start-h8b');
+  document.getElementById('msg').textContent = j.note||j.error||'H8b paper started';
   tick();
 };
 document.getElementById('btnPause').onclick = async ()=>{
@@ -393,6 +421,68 @@ async function exitOne(sym){
   document.getElementById('msg').textContent = j.note||('Closed '+sym);
   tick();
 }
+function renderLive(d){
+  const live=d.live||{};
+  const book=live.computed_book||{};
+  const ready=live.entry_readiness||{};
+  const el=document.getElementById('liveStatus');
+  const msg=document.getElementById('liveMsg');
+  const acct=live.account||{};
+  const liveEq=acct.equity!=null?acct.equity:book.equity;
+  const liveAv=acct.available_margin!=null?acct.available_margin:book.avail;
+  if(el){
+    el.textContent = 'ARM/WATCH OK · live equity '+(liveEq==null?'n/a (watch)':('$'+money(liveEq)))+
+      ' · avail '+(liveAv==null?'n/a':('$'+money(liveAv)))+
+      ' · create_order '+(live.create_order_enabled?'ON':'OFF')+
+      ' · '+(live.running?'running':'stopped');
+  }
+  const can = !!(ready.can_enter||live.can_enter);
+  const need = ready.margin_need!=null ? ready.margin_need : book.margin_need;
+  const avail = ready.avail!=null ? ready.avail : liveAv;
+  const beq = liveEq;
+  const skip = ready.pending_skip || book.pending_skip;
+  const reason = ready.reason || book.reason || 'watch_only_no_balance';
+  document.getElementById('canEnter').className = can?'yes':'no';
+  document.getElementById('canEnter').textContent = 'can_enter = '+(can?'true':'false')+(can?'':' · BLOCKED');
+  document.getElementById('gateReason').textContent = 'reason = '+reason+(skip?(' · pending_skip = '+skip):'');
+  document.getElementById('gateNeed').textContent = 'margin_need ≈ '+(need==null?'n/a (no pending setup)':('$'+money(need)))+' (this setup 2% / actual stop / 3×)';
+  document.getElementById('gateAvail').textContent = 'avail = '+(avail==null?'n/a':('$'+money(avail)))+' · equity = '+(beq==null?'n/a':('$'+money(beq)))+' · floor = $1,000';
+  const smoke=document.getElementById('gateSmoke');
+  if(smoke){
+    smoke.textContent = '1ctr ~$'+(book.min_1ctr_notional||7.7)+' venue-ok · Trader forbids smoke / margin-cap';
+  }
+  if(msg){
+    msg.textContent = can
+      ? 'Armed awaiting signal (equity ≥ $1000). H8b 2% / lev≤3× / ccxt only. Tight 0.4% setups skip that signal only.'
+      : (ready.reason==='watch_only_no_balance'
+          ? 'Watch/arm — no live balance in this process. Mac runner sizes off fetch_balance.'
+          : (book.note||'Live entries need fetch_balance equity ≥ $1000.'));
+  }
+}
+const _renderPaper = render;
+render = function(d){ _renderPaper(d); renderLive(d); };
+document.getElementById('btnLiveArm').onclick = async ()=>{
+  document.getElementById('liveMsg').textContent='Arming H8b live watch…';
+  const j=await post('/api/live/start');
+  document.getElementById('liveMsg').textContent = j.note||j.error||'Armed';
+  tick();
+};
+document.getElementById('btnLivePause').onclick = async ()=>{
+  const j=await post('/api/live/pause');
+  document.getElementById('liveMsg').textContent = j.note||'Paused';
+  tick();
+};
+document.getElementById('btnLiveResume').onclick = async ()=>{
+  const j=await post('/api/live/resume');
+  document.getElementById('liveMsg').textContent = j.note||'Resumed';
+  tick();
+};
+document.getElementById('btnLiveFlatten').onclick = async ()=>{
+  if(!confirm('Flatten LIVE H8b on MEXC (cancel + reduce-only close)? Withdraw never.')) return;
+  const j=await post('/api/live/flatten');
+  document.getElementById('liveMsg').textContent = j.reason||j.note||'Flatten requested';
+  tick();
+};
 tick(); setInterval(tick, 2000);
 </script>
 </body>
@@ -413,6 +503,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
+        if not token_ok(self.path, dict(self.headers)):
+            self._send(401, b'{"error":"dashboard token required"}', "application/json")
+            return
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
             self._send(200, _INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
@@ -424,12 +517,34 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
             return
+        if path == "/api/live/snapshot":
+            try:
+                raw = json.dumps(_live_snapshot(), default=str).encode("utf-8")
+                self._send(200, raw, "application/json")
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
+            return
         if path == "/api/health":
-            self._send(200, b'{"ok":true,"paper":true,"live_locked":true}', "application/json")
+            from crypto_perp_bot.live.caps import computed_book_flag
+
+            raw = json.dumps(
+                {
+                    "ok": True,
+                    "paper": True,
+                    "strategy": "H8b",
+                    "live_watch": True,
+                    "computed_book": computed_book_flag(),
+                },
+                default=str,
+            ).encode("utf-8")
+            self._send(200, raw, "application/json")
             return
         self._send(404, b"not found", "text/plain")
 
     def do_POST(self) -> None:  # noqa: N802
+        if not token_ok(self.path, dict(self.headers)):
+            self._send(401, b'{"error":"dashboard token required"}', "application/json")
+            return
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length") or 0)
         raw_body = self.rfile.read(length) if length else b"{}"
@@ -438,8 +553,8 @@ class _Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             body = {}
         try:
-            if path == "/api/seed-demo":
-                out = seed_demo()
+            if path in ("/api/start-h8b", "/api/seed-demo"):
+                out = start_h8b_paper()
             elif path == "/api/pause":
                 out = pause_trading()
             elif path == "/api/resume":
@@ -447,6 +562,14 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/exit":
                 sym = (body.get("symbol") or "").strip() or None
                 out = exit_position(sym)
+            elif path == "/api/live/start":
+                out = start_h8b_live()
+            elif path == "/api/live/pause":
+                out = pause_h8b_live()
+            elif path == "/api/live/resume":
+                out = resume_h8b_live()
+            elif path == "/api/live/flatten":
+                out = flatten_h8b_live()
             else:
                 self._send(404, b"not found", "text/plain")
                 return
@@ -460,29 +583,54 @@ def run_dashboard(
     host: str = "127.0.0.1",
     port: int = 8787,
     open_browser: bool = True,
-    auto_seed_if_empty: bool = True,
+    auto_seed_if_empty: bool = False,
+    include_live: bool = False,
+    live_session: Any = None,
 ) -> None:
-    os.environ.setdefault("EXECUTION_MODE", "paper")
-    if auto_seed_if_empty:
-        try:
-            bot = _bot()
-            if bot.store.closed_trade_count() == 0 and not bot.store.list_open_positions():
-                seed_demo()
-                print("Loaded demo paper data (empty DB).")
-        except Exception as exc:  # noqa: BLE001
-            print(f"Demo seed skipped: {exc}")
+    global _INCLUDE_LIVE, _LIVE_SESSION
+    _INCLUDE_LIVE = bool(include_live)
+    if live_session is not None:
+        _LIVE_SESSION = live_session
+        _INCLUDE_LIVE = True
+    if not include_live:
+        os.environ.setdefault("EXECUTION_MODE", "paper")
+    session = get_session()
+    if session.want_running:
+        session.start()
+        print("Resumed H8b paper loop (persisted session).")
+    if _INCLUDE_LIVE:
+        live = _live_session()
+        if live.want_running and not live.loop_running:
+            live.start()
+            print("Resumed H8b live watch (create_order still gated).")
+    _ = auto_seed_if_empty
 
     httpd = ThreadingHTTPServer((host, port), _Handler)
-    url = f"http://{host}:{port}/"
-    print(f"Open this in your browser: {url}")
-    print("PAPER mode · LIVE LOCKED · Ctrl+C to stop")
+    token = configured_token()
+    urls = dashboard_urls(host, port, token)
+    print(f"Open on this Mac: {urls[0]}")
+    if host in ("0.0.0.0", "::") or len(urls) > 1:
+        print("Phone (same Wi‑Fi as the Mac):")
+        for u in urls[1:] or urls:
+            print(f"  {u}")
+        print("Mac firewall: allow incoming TCP on port %s for python." % port)
+    print("H8b · paper + live watch · equity floor $1000 · withdraw never · Ctrl+C to stop")
     if open_browser:
-        threading.Timer(0.35, partial(webbrowser.open, url)).start()
+        threading.Timer(0.35, partial(webbrowser.open, urls[0])).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
+        session.persist_session()
+        session.stop_loop()
+        if _INCLUDE_LIVE:
+            try:
+                live = _live_session()
+                live.persist_session()
+                live.stop_loop()
+            except Exception:
+                pass
         httpd.server_close()
 
 
