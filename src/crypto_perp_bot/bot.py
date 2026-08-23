@@ -792,6 +792,11 @@ class PerpBot:
         max_entries_per_day: Optional[int] = None,
         utc_day_kill: Optional[bool] = None,
         lean_gate: Optional[bool] = None,
+        swing_bars: Optional[int] = None,
+        time_stop_minutes: Optional[int] = None,
+        session_filter: Optional[bool] = None,
+        session_start_hour_utc: Optional[int] = None,
+        session_end_hour_utc: Optional[int] = None,
     ) -> dict[str, Any]:
         """
         Real-data paper harness (USDT-M historical bars, honest fees).
@@ -874,6 +879,16 @@ class PerpBot:
                 _kw["allow_hybrid_add"] = False
                 if max_entries_per_day is not None:
                     _kw["max_entries_per_day"] = int(max_entries_per_day)
+                if time_stop_minutes is not None:
+                    _kw["time_stop_minutes"] = int(time_stop_minutes)
+                if swing_bars is not None:
+                    _kw["swing_bars"] = int(swing_bars)
+                if session_filter is not None:
+                    _kw["session_filter"] = bool(session_filter)
+                if session_start_hour_utc is not None:
+                    _kw["session_start_hour_utc"] = int(session_start_hour_utc)
+                if session_end_hour_utc is not None:
+                    _kw["session_end_hour_utc"] = int(session_end_hour_utc)
             self.strategy = build_strategy(strategy_name, **_kw)
         strat_name = getattr(self.strategy, "name", "unknown")
         is_h8b = strat_name in ("h8b_fib_15m", "h8b_fib_5m")
@@ -900,6 +915,22 @@ class PerpBot:
                 self.strategy, "max_entries_per_day"
             ):
                 self.strategy.max_entries_per_day = int(max_entries_per_day)
+            if time_stop_minutes is not None and hasattr(
+                self.strategy, "time_stop_minutes"
+            ):
+                self.strategy.time_stop_minutes = int(time_stop_minutes)
+            if swing_bars is not None and hasattr(self.strategy, "swing_bars"):
+                self.strategy.swing_bars = max(2, int(swing_bars))
+            if session_filter is not None and hasattr(self.strategy, "session_filter"):
+                self.strategy.session_filter = bool(session_filter)
+            if session_start_hour_utc is not None and hasattr(
+                self.strategy, "session_start_hour_utc"
+            ):
+                self.strategy.session_start_hour_utc = int(session_start_hour_utc)
+            if session_end_hour_utc is not None and hasattr(
+                self.strategy, "session_end_hour_utc"
+            ):
+                self.strategy.session_end_hour_utc = int(session_end_hour_utc)
             if utc_day_kill is None:
                 utc_day_kill = True
             if lean_gate is None:
@@ -977,7 +1008,7 @@ class PerpBot:
         elif is_pair:
             lb = 400
         elif is_h8b and strat_name == "h8b_fib_5m":
-            lb = 80
+            lb = max(80, int(getattr(self.strategy, "swing_bars", 48)) + 16)
         elif is_h8b:
             lb = 300
         else:
@@ -1349,7 +1380,11 @@ class PerpBot:
 
                 for sym in ordered:
                     if is_h8b:
-                        hist_n = 80 if strat_name == "h8b_fib_5m" else 300
+                        hist_n = (
+                            max(80, int(getattr(self.strategy, "swing_bars", 48)) + 8)
+                            if strat_name == "h8b_fib_5m"
+                            else 300
+                        )
                         c5 = feed._history_to(sym, feed.idx, hist_n)
                         if not c5:
                             continue
@@ -1643,6 +1678,17 @@ class PerpBot:
                 if max_entries_per_day is not None
                 else getattr(self.strategy, "max_entries_per_day", None)
             ),
+            "swing_bars": getattr(self.strategy, "swing_bars", None),
+            "time_stop_minutes": getattr(self.strategy, "time_stop_minutes", None),
+            "session_filter": getattr(self.strategy, "session_filter", None),
+            "session_utc": (
+                [
+                    getattr(self.strategy, "session_start_hour_utc", None),
+                    getattr(self.strategy, "session_end_hour_utc", None),
+                ]
+                if getattr(self.strategy, "session_filter", False)
+                else None
+            ),
             "note": (
                 "Real-data paper harness — pass/fail does not unlock live. "
                 "If span_days < days_requested, public API history was shorter."
@@ -1666,15 +1712,26 @@ class PerpBot:
                 first_ts = ts
             if last_ts is None or ts > last_ts:
                 last_ts = ts
+        decision_days = None
+        if decision_start is not None and end is not None:
+            try:
+                decision_days = (end - decision_start).total_seconds() / 86400.0
+            except TypeError:
+                decision_days = None
+        tpd_span = decision_days if decision_days and decision_days > 0 else span_days
         trades_per_day = (
-            round(len(run_pnls) / span_days, 4) if span_days > 0 else None
+            round(len(run_pnls) / tpd_span, 4) if tpd_span and tpd_span > 0 else None
         )
         report["first_trade"] = first_ts
         report["last_trade"] = last_ts
         report["trades_per_day"] = trades_per_day
         report["funding_paid_net"] = round(funding_paid, 4)
+        window_end_ok = True
+        if end is not None and hasattr(end, "year"):
+            window_end_ok = (end.year, end.month, end.day) <= (2026, 8, 14)
         report["checklist"] = {
             "window": bool(start is not None or end is not None or days),
+            "window_le_aug14": window_end_ok,
             "fees": True,
             "funding": True,
             "no_lookahead": True,

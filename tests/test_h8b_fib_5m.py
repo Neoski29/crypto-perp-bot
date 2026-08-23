@@ -12,8 +12,14 @@ from crypto_perp_bot.models import Candle, IntentAction, OrderBookSnapshot, Side
 from crypto_perp_bot.strategy_adapter import build_strategy
 from crypto_perp_bot.strategy_adapter.h8b_fib_15m import fib_entry_stop, swing_high_low
 from crypto_perp_bot.strategy_adapter.h8b_fib_5m import (
+    C_LOOKBACKS,
+    C_MAX_ENTRIES_PER_DAY,
+    C_TIME_STOP_MINUTES,
     H8bFib5m,
+    SESSION_END_HOUR_UTC,
+    SESSION_START_HOUR_UTC,
     SWING_BARS_5M,
+    in_london_ny_session,
     is_5m_bar_close,
     swing_window_5m,
 )
@@ -168,3 +174,160 @@ def test_lean_gate_pass_and_death_miracle():
     assert g["checks"]["trades_ge_20"]
     miracle = is_death_miracle([ -50.0, -50.0, 120.0], [1000, 950, 900, 1020], start_equity=1000.0)
     assert miracle is True
+
+
+def test_c_lookbacks_and_session_clock():
+    assert C_LOOKBACKS == (12, 18, 24)
+    assert 48 not in C_LOOKBACKS
+    assert C_TIME_STOP_MINUTES == 60
+    assert C_MAX_ENTRIES_PER_DAY == 6
+    assert SESSION_START_HOUR_UTC == 7
+    assert SESSION_END_HOUR_UTC == 20
+    assert in_london_ny_session(datetime(2026, 2, 16, 7, 0, tzinfo=UTC))
+    assert in_london_ny_session(datetime(2026, 2, 16, 19, 55, tzinfo=UTC))
+    assert not in_london_ny_session(datetime(2026, 2, 16, 6, 55, tzinfo=UTC))
+    assert not in_london_ny_session(datetime(2026, 2, 16, 20, 0, tzinfo=UTC))
+    assert not in_london_ny_session(BASE)
+
+
+def test_swing_lookback_12_excludes_signal():
+    n = 12
+    bars = _grind_up(n + 1)
+    window = swing_window_5m(bars, n)
+    assert len(window) == n
+    assert window[-1].ts != bars[-1].ts
+    assert window[0].ts == bars[0].ts
+
+
+def test_c_build_strategy_knobs():
+    s = build_strategy(
+        "h8b_fib_5m",
+        leverage=3.0,
+        risk_pct=0.02,
+        max_entries_per_day=6,
+        swing_bars=18,
+        time_stop_minutes=60,
+        session_filter=True,
+        session_start_hour_utc=7,
+        session_end_hour_utc=20,
+    )
+    assert isinstance(s, H8bFib5m)
+    assert s.swing_bars == 18
+    assert s.time_stop_minutes == 60
+    assert s.time_stop_bars == 12
+    assert s.session_filter is True
+    assert s.max_entries_per_day == 6
+
+
+def _long_setup_bars_n(n: int, *, hour: int = 7) -> tuple[list[Candle], float, float]:
+    base = datetime(2026, 2, 16, hour, 0, tzinfo=UTC)
+
+    def c(i: int, o: float, h: float, l: float, cl: float) -> Candle:
+        return Candle(
+            symbol="BTCUSDT",
+            ts=base + timedelta(minutes=5 * i),
+            open=o,
+            high=h,
+            low=l,
+            close=cl,
+            volume=10.0,
+        )
+
+    bars: list[Candle] = []
+    for i in range(n):
+        px = 100.0 + 10.0 * i / max(n - 1, 1)
+        bars.append(c(i, px, px + 0.15, px - 0.15, px))
+    sw = swing_high_low(bars)
+    assert sw is not None
+    entry, stop = fib_entry_stop(sw[0], sw[1], Side.LONG)
+    bars.append(c(n, entry + 0.1, entry + 0.5, entry - 0.02, entry + 0.35))
+    return bars, entry, stop
+
+
+def test_session_filter_blocks_outside_london_ny():
+    hist, entry, _ = _long_setup_bars_n(12, hour=0)
+    strat = H8bFib5m(swing_bars=12, session_filter=True, max_entries_per_day=6)
+    book = _book(entry + 0.4, ts=hist[-1].ts)
+    assert strat.on_bar("BTCUSDT", hist, book, clock=hist[-1].ts) == []
+    assert "BTCUSDT" not in strat._pending
+
+
+def test_session_filter_allows_london_open_signal():
+    hist, entry, stop = _long_setup_bars_n(12, hour=7)
+    strat = H8bFib5m(
+        swing_bars=12,
+        session_filter=True,
+        time_stop_minutes=60,
+        max_entries_per_day=6,
+    )
+    book = _book(entry + 0.4, ts=hist[-1].ts)
+    assert strat.on_bar("BTCUSDT", hist, book, clock=hist[-1].ts) == []
+    assert "BTCUSDT" in strat._pending
+    nxt = Candle(
+        symbol="BTCUSDT",
+        ts=hist[-1].ts + timedelta(minutes=5),
+        open=entry + 0.2,
+        high=entry + 0.25,
+        low=entry - 0.01,
+        close=entry + 0.05,
+        volume=10.0,
+    )
+    intents = strat.on_bar(
+        "BTCUSDT", hist + [nxt], _book(nxt.close, ts=nxt.ts), clock=nxt.ts
+    )
+    assert len(intents) == 1
+    assert intents[0].action == IntentAction.OPEN
+    assert intents[0].limit_price == pytest.approx(entry, rel=1e-9)
+    assert intents[0].stop_price == pytest.approx(stop, rel=1e-6)
+
+
+def test_pending_cancelled_after_ny_close():
+    hist, entry, _ = _long_setup_bars_n(12, hour=19)
+    # last bar ~ 20:00 if n=12 starts 19:00 — force a 19:50 signal
+    strat = H8bFib5m(swing_bars=12, session_filter=True, max_entries_per_day=6)
+    # rebuild so signal is 19:50 UTC
+    base = datetime(2026, 2, 16, 18, 50, tzinfo=UTC)
+    bars = []
+    for i in range(12):
+        px = 100.0 + 10.0 * i / 11
+        bars.append(
+            Candle(
+                symbol="BTCUSDT",
+                ts=base + timedelta(minutes=5 * i),
+                open=px,
+                high=px + 0.15,
+                low=px - 0.15,
+                close=px,
+                volume=10.0,
+            )
+        )
+    sw = swing_high_low(bars)
+    entry, _stop = fib_entry_stop(sw[0], sw[1], Side.LONG)
+    sig_ts = datetime(2026, 2, 16, 19, 50, tzinfo=UTC)
+    bars.append(
+        Candle(
+            symbol="BTCUSDT",
+            ts=sig_ts,
+            open=entry + 0.1,
+            high=entry + 0.5,
+            low=entry - 0.02,
+            close=entry + 0.35,
+            volume=10.0,
+        )
+    )
+    strat.on_bar("BTCUSDT", bars, _book(entry + 0.4, ts=sig_ts), clock=sig_ts)
+    assert "BTCUSDT" in strat._pending
+    after = Candle(
+        symbol="BTCUSDT",
+        ts=datetime(2026, 2, 16, 20, 0, tzinfo=UTC),
+        open=entry + 0.2,
+        high=entry + 0.3,
+        low=entry - 0.01,
+        close=entry + 0.1,
+        volume=10.0,
+    )
+    intents = strat.on_bar(
+        "BTCUSDT", bars + [after], _book(after.close, ts=after.ts), clock=after.ts
+    )
+    assert intents == []
+    assert "BTCUSDT" not in strat._pending

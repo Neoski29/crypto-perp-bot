@@ -144,6 +144,11 @@ def build_strategy(name: str, **kwargs):
             "size_usd",
             "risk_pct",
             "max_entries_per_day",
+            "time_stop_minutes",
+            "swing_bars",
+            "session_filter",
+            "session_start_hour_utc",
+            "session_end_hour_utc",
         }
         kwargs = {k: v for k, v in kwargs.items() if k in allowed}
     return cls(**kwargs)
