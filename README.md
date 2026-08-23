@@ -6,7 +6,7 @@ Paper-first **USDT-M perpetual** bot with a **gated H8b live** path.
 
 **Deposit cleared** (reported $1076.30). Live `can_enter` is **true** · `reason=armed_awaiting_signal` when Mac `fetch_balance` equity ≥ **$1000**. Per-signal skip is `skip_insufficient_margin` on the actual stop. Still 2% / lev≤3× / ccxt only / no smoke. Cloud has **no keys** — code only.
 
-Details: [`docs/H8b-LIVE-CAPS.md`](docs/H8b-LIVE-CAPS.md) · Mac overnight: [`docs/H8b-LIVE-MAC.md`](docs/H8b-LIVE-MAC.md).
+Details: [`docs/H8b-LIVE-CAPS.md`](docs/H8b-LIVE-CAPS.md) · **Always-on VPS:** [`docs/always-on-vps.md`](docs/always-on-vps.md) · Mac fallback: [`docs/H8b-LIVE-MAC.md`](docs/H8b-LIVE-MAC.md).
 
 
 ## Paper watch UI (Mac) — H8b live paper
@@ -26,7 +26,17 @@ Pause stops new entries; **Exit** closes paper trades only. Transfer-to-wallet s
 
 Rules: `docs/H8b-BTCUSDT-15m-fib-maker-reclaim.md`. Same command after a Mac reboot resumes the paper book from SQLite.
 
-## H8b live (Mac always-on)
+## H8b live (always-on)
+
+**Preferred:** a small VPS (DigitalOcean Toronto / Hetzner / Fly yyz) with Docker + Caddy or Cloudflare Tunnel. Token-gated dashboard. No secrets in git. See [`docs/always-on-vps.md`](docs/always-on-vps.md).
+
+```bash
+cp .env.example .env   # keys + DASHBOARD_TOKEN on the box only
+docker compose --profile caddy up -d --build
+# or: docker compose --profile tunnel up -d --build
+```
+
+**Mac fallback** if the VPS is not up (stop the VPS live process first):
 
 ```bash
 # Trade-only key in .env (withdrawals OFF). Then:
@@ -38,7 +48,7 @@ perp-bot live pause
 perp-bot live flatten
 ```
 
-`create_order` stays gated until equity ≥ **$1000**. After that, a setup is skipped only if **that** stop is &lt;0.4% or **that** 2% margin &gt; avail. Phone: same Wi‑Fi as the Mac — the script prints the LAN URL. See `docs/H8b-LIVE-MAC.md`.
+`create_order` stays gated until equity ≥ **$1000**. After that, a setup is skipped only if **that** stop is &lt;0.4% or **that** 2% margin &gt; avail. Phone on VPS: `https://your.host/?token=…`. Phone on Mac: same Wi‑Fi — the script prints the LAN URL. See `docs/H8b-LIVE-MAC.md`.
 
 ### Mac SSL (`CERTIFICATE_VERIFY_FAILED`)
 
@@ -220,6 +230,7 @@ market_data/      paper feed + public 5m (certifi) + universe gates
 strategy_adapter/ H8b 15m maker (live) + paper strategies
 risk_engine/      all hard gates
 live/             LIVE CAPS + H8b always-on runner ($1000 floor + per-signal skip)
+                  VPS: Dockerfile + compose + Caddy/Tunnel (docs/always-on-vps.md)
 execution/        PaperMatcher + MexcClientStub + MexcCcxtBroker (ccxt.mexc swap)
 learning_loop/    30 closes OR 3 days; one variable; reject risk-weaken
 persistence/      SQLite (paper + live session meta)

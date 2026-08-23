@@ -71,7 +71,7 @@ def live_h8b_strategy() -> H8bFib15m:
 
 
 class H8bLiveSession:
-    """Singleton-friendly always-on H8b live loop (Mac). Cloud: watch only."""
+    """Singleton-friendly always-on H8b live loop (VPS or Mac). Cloud: watch only."""
 
     def __init__(
         self,

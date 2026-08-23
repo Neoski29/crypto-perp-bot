@@ -1,0 +1,75 @@
+# Always-on H8b. Secrets stay in .env (gitignored) — never in this file.
+#
+# Caddy (domain + Let's Encrypt):
+#   docker compose --profile caddy up -d --build
+#
+# Cloudflare Tunnel (no open 80/443):
+#   docker compose --profile tunnel up -d --build
+#
+# Do not publish 8787 on the public NIC. Caddy / the tunnel is the front door.
+# Full steps: docs/always-on-vps.md
+
+services:
+  h8b:
+    build: .
+    image: h8b-live:local
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      REQUIRE_DASHBOARD_TOKEN: "1"
+      DB_PATH: /data/bot.db
+    volumes:
+      - h8b-data:/data
+    expose:
+      - "8787"
+    # Loopback-only debug bind. Phone / internet go through Caddy or the tunnel.
+    ports:
+      - "127.0.0.1:8787:8787"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+  caddy:
+    profiles: ["caddy"]
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    depends_on:
+      h8b:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      H8B_DOMAIN: ${H8B_DOMAIN:-}
+      CADDY_EMAIL: ${CADDY_EMAIL:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  cloudflared:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    depends_on:
+      h8b:
+        condition: service_healthy
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    command: ["tunnel", "--no-autoupdate", "run"]
+
+volumes:
+  h8b-data:
+  caddy-data:
+  caddy-config:

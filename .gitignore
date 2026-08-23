@@ -1,4 +1,9 @@
 .env
+.env.*
+!.env.example
+deploy/cloudflared.yml
+**/credentials.json
+*.pem
 *.pyc
 __pycache__/
 .pytest_cache/

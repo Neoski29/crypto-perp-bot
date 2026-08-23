@@ -1,0 +1,13 @@
+# Example named-tunnel config. Copy to a host-local file (gitignored) or skip
+# this file and pass CLOUDFLARE_TUNNEL_TOKEN to the cloudflared service instead.
+#
+#   cp deploy/cloudflared.yml.example /etc/h8b/cloudflared.yml
+#   # then set credentials-file to a token/credentials JSON that is NOT in git
+#
+tunnel: YOUR_TUNNEL_UUID
+credentials-file: /etc/cloudflared/credentials.json
+
+ingress:
+  - hostname: h8b.example.com
+    service: http://h8b:8787
+  - service: http_status:404

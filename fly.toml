@@ -1,0 +1,41 @@
+# Fly.io always-on H8b (Toronto: yyz). Secrets via `fly secrets set` — not here.
+# See docs/always-on-vps.md
+
+app = "h8b-live"
+primary_region = "yyz"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  REQUIRE_DASHBOARD_TOKEN = "1"
+  DB_PATH = "/data/bot.db"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    hard_limit = 50
+    soft_limit = 25
+
+[[http_service.checks]]
+  grace_period = "20s"
+  interval = "30s"
+  method = "GET"
+  timeout = "5s"
+  path = "/healthz"
+
+[mounts]
+  source = "h8b_data"
+  destination = "/data"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1
