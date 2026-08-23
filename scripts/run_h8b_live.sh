@@ -23,4 +23,4 @@ else
   echo "H8b live: watch/arm only (no keys or EXECUTION_MODE!=live). Withdraw never."
 fi
 
-exec python -m crypto_perp_bot.cli.main live start --with-dashboard "${LIVE_ORDERS[@]}"
+exec python -m crypto_perp_bot.cli.main live start --with-dashboard --host 0.0.0.0 "${LIVE_ORDERS[@]}"

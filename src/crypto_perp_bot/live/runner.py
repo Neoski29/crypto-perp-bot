@@ -27,6 +27,7 @@ from crypto_perp_bot.live.caps import (
     LIVE_MAX_ENTRIES_PER_UTC_DAY,
     LIVE_MAX_LEVERAGE,
     LIVE_MAX_SPREAD_BPS,
+    LIVE_MIN_EQUITY_TO_ENTER,
     LIVE_RISK_PCT,
     LIVE_SIGNAL,
     LIVE_STRATEGY_ID,
@@ -35,6 +36,7 @@ from crypto_perp_bot.live.caps import (
     LIVE_TIME_STOP_MINUTES,
     LIVE_TP_R,
     EntryGateDecision,
+    entry_readiness,
     evaluate_live_entry,
 )
 from crypto_perp_bot.market_data.live_public import LivePublicSnapshot, fetch_live_public
@@ -567,6 +569,15 @@ class H8bLiveSession:
 
     def snapshot_extra(self) -> dict[str, Any]:
         pending = self.strategy.pending_summary()
+        pend0 = pending[0] if pending else {}
+        ready = entry_readiness(
+            equity=self.live_equity,
+            available_margin=self.available_margin,
+            entry=pend0.get("limit"),
+            stop=pend0.get("stop"),
+            halted=self.kill.halted,
+            entries_today=int(self.live_entries_today),
+        )
         acct = {
             "equity": self.live_equity,
             "available_margin": self.available_margin,
@@ -600,6 +611,9 @@ class H8bLiveSession:
             "halted": self.kill.halted,
             "halt_reason": self.kill.halt_reason,
             "account": acct,
+            "entry_readiness": ready,
+            "can_enter": bool(ready.get("can_enter")),
+            "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
             "caps": LIVE_CAPS,
             "fees": {
                 "maker": LIVE_MAKER_FEE,

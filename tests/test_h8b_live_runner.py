@@ -92,6 +92,12 @@ def test_watch_arm_no_create_order_at_76():
         assert snap["signal"] == LIVE_SIGNAL
         assert snap["create_order_enabled"] is False
         assert snap["withdraw"] is False
+        assert snap["can_enter"] is False
+        ready = snap["entry_readiness"]
+        assert ready["reason"] == "defer_until_topup"
+        assert abs(float(ready["margin_need"]) - 126.67) < 0.1
+        assert ready["avail"] == 76.0
+        assert ready["equity_floor"] == 1000.0
 
 
 def test_live_flag_still_defers_at_76_no_downsize():

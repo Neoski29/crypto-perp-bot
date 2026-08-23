@@ -50,10 +50,13 @@ set -a && source .env && set +a
 perp-bot live start --live-orders --with-dashboard
 ```
 
-- Dashboard: **http://127.0.0.1:8787**
+- Dashboard on the Mac: **http://127.0.0.1:8787**
+- Phone (same Wi‑Fi): the start script prints `http://<mac-lan-ip>:8787/` — bookmark that. Allow Python incoming TCP 8787 in the Mac firewall if the phone cannot connect.
+- Optional: set `DASHBOARD_TOKEN=...` in `.env` and open `http://<ip>:8787/?token=...` so flatten is not open on the LAN.
 - **Arm H8b live watch** starts the loop if it is not already running.
-- `create_order` still needs the full **2%** gate. At ~$76 you should see `defer_until_topup` — that is correct. After the ~+$1000 top-up **hits the MEXC balance**, the next signal can place a fib618 maker limit if 2% margin fits at ≤3×.
-- Do **not** pass `--allow-smoke-1-contract` unless you explicitly want a 1-contract smoke.
+- Live card shows `can_enter=false` / `defer_until_topup` / `margin_need≈127` / `avail≈76` until equity ≥ **$1000**.
+- After the ~+$1000 top-up **hits the MEXC balance**, the next signal can place a fib618 maker limit if 2% margin still fits at ≤3×.
+- Do **not** pass `--allow-smoke-1-contract` unless you explicitly ask for a 1-contract smoke.
 
 Watch-only (no keys / no orders):
 
@@ -74,8 +77,8 @@ Same buttons exist on the dashboard live card. **Transfer / withdraw stays disab
 
 ## After top-up
 
-1. `perp-bot live status` — equity must show the new USDT. Do not assume $1076.
-2. If `available` is still below ~$127, entries stay `defer_until_topup`.
+1. `perp-bot live status` — equity must show **≥ $1000**. Do not assume $1076.
+2. Dashboard `can_enter` flips only after that floor **and** the per-trade 2% margin fits.
 3. Tight 0.4% stops can still defer (2% @ 0.4% / 3× needs more isolated margin than equity). Wider H8b fib stops are the ones that can fill.
 
 ## Sleep / reboot

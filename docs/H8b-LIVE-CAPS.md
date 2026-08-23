@@ -3,7 +3,7 @@
 Always-on **H8b `signal_15m_maker`** on **BTCUSDT** via **`ccxt.mexc` USDT-M swap only**.
 No native HMAC client. **Withdraw never.** No other strategies.
 
-Trader GO + sizing override (2026-08-23): watch/arm is OK at ~$76. **Live `create_order` is blocked** until the account can take the **paper 2% model** at lev ≤3×. Do **not** size as margin-cap (~1.2% equity). Do **not** assume a +$1000 top-up until `fetch_balance` shows it.
+Elon/Trader confirm (2026-08-23): **ARM/WATCH OK**. **DEFER live entries** until `fetch_balance` equity is **~$1000** after top-up. Gate: full **2%** @ stop **≥0.4%** · lev **≤3×**. Do **not** size as margin-cap (~1.2% equity). Do **not** assume the top-up until the balance shows it. No 1-contract smoke unless Pedro asks.
 
 ## Locked identity
 
@@ -30,8 +30,9 @@ notional = (equity × 2%) / (stop_frac + maker_fee + taker_fee)
 margin   = notional / min(leverage, 3)
 ```
 
+- If live equity &lt; **$1000** → **skip**, `status=defer_until_topup` (watch/arm still OK).
 - If `required_margin_for_2pct > available` → **skip**, `status=defer_until_topup`.
-- If available USDT &lt; **~$126.67** (2% @ 0.4% / 3× on the ~$76 book) → **all** live entries `defer_until_topup`.
+- Dashboard flag at ~$76: `can_enter=false` · `reason=defer_until_topup` · `margin_need≈127` · `avail≈76`.
 - **Never** downsize to “use the $76 as 3× margin” (~1.2% equity risk). That is not the paper model.
 - Size off **live** `fetch_balance`. Do not hard-code $1076.
 - Exchange min notional/margin: **skip** (do not force). 1-contract only with the explicit smoke flag, and only if that 1 contract is still ≤2% risk.

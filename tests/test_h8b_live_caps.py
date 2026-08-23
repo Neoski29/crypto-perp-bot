@@ -2,8 +2,10 @@
 
 from crypto_perp_bot.live.caps import (
     LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER,
+    LIVE_MIN_EQUITY_TO_ENTER,
     LIVE_MIN_STOP_PCT,
     LIVE_RISK_PCT,
+    entry_readiness,
     evaluate_live_entry,
     min_stop_margin_no_fee,
     required_margin_for_2pct,
@@ -30,7 +32,9 @@ def test_76_defers_even_if_wide_stop_would_fit():
     )
     assert gate.approved is False
     assert gate.status == "defer_until_topup"
-    assert "floor" in gate.reason or "126" in gate.reason
+    assert "1000" in gate.reason
+    assert gate.details.get("can_enter") is False
+    assert abs(float(gate.details.get("margin_need")) - 126.67) < 0.1
 
 
 def test_04pct_stop_at_76_needs_about_127_no_fee():
@@ -58,12 +62,23 @@ def test_do_not_assume_topup_until_balance_shows():
     assert "top-up" in gate.reason.lower() or "topup" in gate.reason.lower() or "assume" in gate.reason.lower()
 
 
+def test_equity_floor_999_still_defers():
+    gate = evaluate_live_entry(
+        equity=999.0,
+        available_margin=999.0,
+        entry=100_000.0,
+        stop=98_000.0,
+    )
+    assert gate.status == "defer_until_topup"
+    assert gate.approved is False
+    assert LIVE_MIN_EQUITY_TO_ENTER == 1000.0
+
+
 def test_per_trade_defer_when_2pct_margin_exceeds_available():
-    # After floor is cleared (~$200), a 0.4% stop still needs ~1.67× equity.
+    # Past $1000 floor, a 0.4% stop still needs ~1.67× equity as isolated margin.
     entry, stop = 100_000.0, 99_600.0
-    eq = 200.0
-    avail = 200.0
-    assert avail >= LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER
+    eq = 1076.0
+    avail = 1076.0
     req = required_margin_for_2pct(eq, entry, stop)
     assert req > avail
     gate = evaluate_live_entry(
@@ -72,6 +87,17 @@ def test_per_trade_defer_when_2pct_margin_exceeds_available():
     assert gate.status == "defer_until_topup"
     assert gate.approved is False
     assert abs(gate.required_margin - req) < 1e-9
+
+
+def test_entry_readiness_flag_at_76():
+    """Dashboard/PR flag: can_enter=false, margin_need≈127, avail≈76."""
+    row = entry_readiness(equity=76.0, available_margin=76.0)
+    assert row["can_enter"] is False
+    assert row["reason"] == "defer_until_topup"
+    assert abs(float(row["margin_need"]) - 126.67) < 0.1
+    assert row["avail"] == 76.0
+    assert row["equity_floor"] == 1000.0
+    assert row["smoke_1_contract"] is False
 
 
 def test_full_2pct_approved_when_stop_wide_and_account_past_floor():

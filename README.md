@@ -4,7 +4,7 @@ Paper-first **USDT-M perpetual** bot with a **gated H8b live** path.
 
 **LIVE CAPS (do not violate):** `ccxt.mexc` swap only · H8b `signal_15m_maker` / BTCUSDT only · risk **2%** live equity · lev **≤3× isolated** · daily **−3%** kill · **max 1 / UTC day** · stop fib786 **≥0.4%** · TP **+2.5R** · BE@+1R · time-stop **90m** · fees maker **0.06%** / taker **0.08%** · **withdraw never**.
 
-At ~$76, **watch/arm only**. If `required_margin_for_2pct > available` → skip, `defer_until_topup`. **No margin-cap / ~1.2% undersize.** Do not assume a +$1000 top-up until `fetch_balance` shows it. 1-contract smoke only with `--allow-smoke-1-contract`. Cloud has **no keys** — code only.
+**ARM/WATCH OK.** Live entries **DEFER** until `fetch_balance` equity is **~$1000** after top-up. Dashboard flag at ~$76: `can_enter=false` · `margin_need≈127` · `avail≈76`. **No margin-cap / ~1.2% undersize.** No 1-contract smoke unless Pedro asks. Cloud has **no keys** — code only.
 
 Details: [`docs/H8b-LIVE-CAPS.md`](docs/H8b-LIVE-CAPS.md) · Mac overnight: [`docs/H8b-LIVE-MAC.md`](docs/H8b-LIVE-MAC.md).
 
@@ -38,7 +38,7 @@ perp-bot live pause
 perp-bot live flatten
 ```
 
-`create_order` is still gated by the 2% / `$127` floor. Dashboard live card = arm / pause / flatten only. See `docs/H8b-LIVE-MAC.md`.
+`create_order` stays gated until equity ≥ **$1000** and the full 2% @ ≥0.4% / 3× margin fits. Phone: same Wi‑Fi as the Mac — the script prints the LAN URL. See `docs/H8b-LIVE-MAC.md`.
 
 ### Mac SSL (`CERTIFICATE_VERIFY_FAILED`)
 

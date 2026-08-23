@@ -382,25 +382,27 @@ def sim_cmd(
 @click.option("--host", default="127.0.0.1", show_default=True)
 @click.option("--port", default=8787, show_default=True, type=int)
 @click.option("--no-browser", is_flag=True, help="Do not auto-open browser")
+@click.option("--lan", is_flag=True, help="Bind 0.0.0.0 so a phone on the same Wi‑Fi can open it")
 @click.option(
     "--live",
     "live_mode",
     is_flag=True,
     help="Include H8b live watch panel (create_order still gated)",
 )
-def dashboard_cmd(host: str, port: int, no_browser: bool, live_mode: bool) -> None:
+def dashboard_cmd(host: str, port: int, no_browser: bool, lan: bool, live_mode: bool) -> None:
     """Mac dashboard. Default paper. --live adds H8b ccxt watch / gated live."""
     from crypto_perp_bot.dashboard import run_dashboard
 
+    bind = "0.0.0.0" if lan else host
     if live_mode:
         console.print(
             "[bold]H8b dashboard[/bold] — paper + live watch. "
-            "create_order gated (defer_until_topup / --live-orders)."
+            "create_order gated (equity floor $1000 / defer_until_topup)."
         )
     else:
         os.environ["EXECUTION_MODE"] = "paper"
         console.print("[bold]H8b paper dashboard[/bold] — paper fills. Live panel available via --live.")
-    run_dashboard(host=host, port=port, open_browser=not no_browser, include_live=live_mode)
+    run_dashboard(host=bind, port=port, open_browser=not no_browser, include_live=live_mode)
 
 
 @cli.command("kill")
@@ -445,7 +447,12 @@ def _live_session(
 )
 @click.option("--watch-only", is_flag=True, help="Force dry-run / no create_order")
 @click.option("--with-dashboard", is_flag=True, help="Also open the local dashboard")
-@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option(
+    "--host",
+    default="0.0.0.0",
+    show_default=True,
+    help="Dashboard bind. 0.0.0.0 = phone on the same Wi‑Fi",
+)
 @click.option("--port", default=8787, show_default=True, type=int)
 @click.option("--no-browser", is_flag=True)
 def live_start_cmd(
@@ -533,6 +540,13 @@ def live_status_cmd(as_json: bool) -> None:
     av = acct.get("available_margin")
     console.print(f"  live equity    : {eq if eq is not None else 'n/a (no keys / watch)'}")
     console.print(f"  available mm   : {av if av is not None else 'n/a'}")
+    ready = extra.get("entry_readiness") or {}
+    console.print(
+        f"  can_enter      : {ready.get('can_enter', False)}  "
+        f"reason={ready.get('reason', '-')}  "
+        f"margin_need≈{ready.get('margin_need')}  avail={ready.get('avail')}  "
+        f"floor=${ready.get('equity_floor')}"
+    )
     console.print(f"  last action    : {extra.get('last_action') or '-'}")
     gate = extra.get("last_gate") or {}
     if gate:

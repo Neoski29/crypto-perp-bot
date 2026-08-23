@@ -39,8 +39,11 @@ LIVE_WITHDRAW = False
 LIVE_MAKER_FEE = 0.0006
 LIVE_TAKER_FEE = 0.0008
 
-# ~$76 book: full 2% at the 0.4% min stop needs ~$127 margin (no-fee, lev 3×).
-# Live create_order stays blocked while available < this floor (no margin-cap).
+# Elon/Trader: defer live create_order until fetch_balance equity is ~$1000
+# (do not assume the top-up until the balance shows it). Watch/arm stays OK.
+LIVE_MIN_EQUITY_TO_ENTER = 1000.0
+
+# Computed flag at ~$76: full 2% @ 0.4% / 3× needs ~$127 margin (no-fee).
 _REF_SMALL_EQUITY = 76.0
 LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER = (
     _REF_SMALL_EQUITY * LIVE_RISK_PCT / LIVE_MIN_STOP_PCT
@@ -69,9 +72,11 @@ LIVE_CAPS: dict[str, Any] = {
     "taker_fee": LIVE_TAKER_FEE,
     "maker_fee_verified": False,
     "taker_fee_verified": True,
+    "min_equity_to_enter": LIVE_MIN_EQUITY_TO_ENTER,
     "min_available_margin_to_enter": LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER,
     "size_model": "full_2pct_only",
     "margin_cap_downsize": False,
+    "smoke_1_contract": False,
     "assume_topup_usdt": None,
 }
 
@@ -192,8 +197,10 @@ def evaluate_live_entry(
     base = {
         "client": LIVE_CLIENT,
         "signal": LIVE_SIGNAL,
+        "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
         "min_available_floor": LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER,
         "topup_assumed": False,
+        "can_enter": False,
     }
 
     if halted:
@@ -259,8 +266,34 @@ def evaluate_live_entry(
         eq, entry, stop, leverage=lev, maker_fee=maker_fee, taker_fee=taker_fee
     )
     tight_margin = min_stop_margin_no_fee(eq)
+    base = {
+        **base,
+        "margin_need": tight_margin,
+        "avail": avail,
+        "equity": eq,
+    }
 
-    # Small-account floor (~$127): block the ~$76 book from any live create_order.
+    # Elon/Trader: no live entries until equity clears ~$1000 (top-up on balance).
+    if eq + 1e-9 < LIVE_MIN_EQUITY_TO_ENTER:
+        return EntryGateDecision(
+            False,
+            "defer_until_topup",
+            (
+                f"equity {eq:.2f} < {LIVE_MIN_EQUITY_TO_ENTER:.0f} USDT floor "
+                f"— defer live create_order until top-up shows ~$1000. "
+                f"Watch/arm OK. margin_need≈{tight_margin:.0f} avail={avail:.2f} "
+                f"(full 2% @ 0.4% / 3×)."
+            ),
+            notional_usd=notional,
+            required_margin=req_m,
+            available_margin=avail,
+            equity=eq,
+            leverage=lev,
+            stop_pct=sf,
+            details={**base, "min_stop_margin_no_fee": tight_margin},
+        )
+
+    # Small-account margin floor (~$127 on the $76 book) — keep as a backstop.
     if avail + 1e-9 < LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER:
         return EntryGateDecision(
             False,
@@ -360,5 +393,59 @@ def evaluate_live_entry(
         equity=eq,
         leverage=lev,
         stop_pct=sf,
-        details=base,
+        details={**base, "can_enter": True, "margin_need": req_m, "avail": avail},
     )
+
+
+def entry_readiness(
+    *,
+    equity: Optional[float],
+    available_margin: Optional[float],
+    entry: Optional[float] = None,
+    stop: Optional[float] = None,
+    halted: bool = False,
+    entries_today: int = 0,
+) -> dict[str, Any]:
+    """Dashboard / PR flag. At ~$76: can_enter=false, margin_need≈127, avail≈76."""
+    avail = None if available_margin is None else float(available_margin)
+    eq = None if equity is None else float(equity)
+    need_min = min_stop_margin_no_fee(eq) if eq and eq > 0 else None
+    need = need_min
+    if eq and entry and stop and float(entry) > 0:
+        need = required_margin_for_2pct(eq, float(entry), float(stop))
+    row: dict[str, Any] = {
+        "can_enter": False,
+        "reason": "defer_until_topup",
+        "margin_need": need,
+        "margin_need_at_min_stop": need_min,
+        "avail": avail,
+        "equity": eq,
+        "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
+        "min_stop_pct": LIVE_MIN_STOP_PCT,
+        "max_leverage": LIVE_MAX_LEVERAGE,
+        "risk_pct": LIVE_RISK_PCT,
+        "smoke_1_contract": False,
+        "topup_assumed": False,
+    }
+    if halted:
+        row["reason"] = "halted"
+        return row
+    if entries_today >= LIVE_MAX_ENTRIES_PER_UTC_DAY:
+        row["reason"] = "max_1_per_utc_day"
+        return row
+    if eq is None or avail is None:
+        row["reason"] = "watch_only_no_balance"
+        return row
+    if eq + 1e-9 < LIVE_MIN_EQUITY_TO_ENTER:
+        row["reason"] = "defer_until_topup"
+        row["margin_need"] = need_min  # ~$127 at ~$76 (2% @ 0.4% / 3×)
+        return row
+    if need is not None and need > avail + 1e-9:
+        row["reason"] = "defer_until_topup"
+        return row
+    if avail + 1e-9 < LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER:
+        row["reason"] = "defer_until_topup"
+        return row
+    row["can_enter"] = True
+    row["reason"] = "approved"
+    return row

@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlparse
 
+from crypto_perp_bot.dashboard.lan import configured_token, dashboard_urls, token_ok
 from crypto_perp_bot.paper_live import H8bPaperSession, get_session
 
 _INCLUDE_LIVE = False
@@ -171,6 +172,19 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     appearance:none; border:0; border-radius:12px; padding:12px 16px;
     background:#1f6feb; color:white; font-weight:750; font-size:15px; cursor:pointer;
   }
+  @media (max-width: 640px) {
+    .equity { font-size:42px; }
+    .today { font-size:24px; }
+    .row button { width:100%; }
+    .wrap { padding:16px 12px 36px; }
+  }
+  .gate {
+    margin-top:10px; padding:12px 12px; border-radius:12px;
+    background:#1a2438; border:1px solid var(--line); font-variant-numeric:tabular-nums;
+  }
+  .gate .no { color:var(--lock); font-weight:800; }
+  .gate .yes { color:var(--good); font-weight:800; }
+  .gate div { margin:4px 0; font-size:14px; }
   button:hover { filter:brightness(1.06); }
   button.ghost { background:#243352; color:var(--fg); }
   button:disabled { opacity:.4; cursor:not-allowed; }
@@ -241,15 +255,21 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 
   <div class="card" id="liveCard">
     <h2>H8b live (ccxt.mexc) · HARD CAPS</h2>
-    <div class="hint" id="liveCaps">signal_15m_maker · 2% · lev≤3× isolated · daily −3% · max 1/UTC day · defer_until_topup if 2% margin does not fit</div>
-    <div class="hint" id="liveStatus" style="margin-top:8px">Watch/arm only until Mac keys + --live-orders and the 2% gate pass.</div>
+    <div class="hint" id="liveCaps">signal_15m_maker · 2% · lev≤3× isolated · daily −3% · max 1/UTC day · equity floor $1000 · no 1-contract smoke</div>
+    <div class="hint" id="liveStatus" style="margin-top:8px">ARM/WATCH OK. Live entries deferred until equity ≥ $1000 after top-up.</div>
+    <div class="gate" id="liveGate">
+      <div><span class="no" id="canEnter">can_enter = false</span></div>
+      <div id="gateReason">reason = defer_until_topup</div>
+      <div id="gateNeed">margin_need ≈ — (full 2% @ 0.4% / 3×)</div>
+      <div id="gateAvail">avail = — · equity = — · floor = $1,000</div>
+    </div>
     <div class="row">
       <button id="btnLiveArm" type="button">Arm H8b live watch</button>
       <button id="btnLivePause" type="button" class="ghost">Pause live</button>
       <button id="btnLiveResume" type="button" class="ghost">Resume live</button>
       <button id="btnLiveFlatten" type="button" class="ghost">Flatten live</button>
     </div>
-    <div class="hint" id="liveMsg">create_order stays gated. No 1-contract smoke from this UI.</div>
+    <div class="hint" id="liveMsg">create_order gated. Phone: same Wi‑Fi as the Mac. No smoke 1-contract from this UI.</div>
   </div>
 
   <footer>Paper fills + live watch on your Mac · withdraw never · cloud has no keys</footer>
@@ -352,11 +372,18 @@ function render(d){
 }
 async function tick(){
   try{
-    const r=await fetch('/api/snapshot'); render(await r.json());
+    const r=await fetch(withTok('/api/snapshot')); render(await r.json());
   }catch(e){ document.getElementById('msg').textContent='Waiting for server…'; }
 }
+const _tok = new URLSearchParams(location.search).get('token')||'';
+function withTok(url){
+  if(!_tok) return url;
+  return url + (url.indexOf('?')>=0?'&':'?') + 'token='+encodeURIComponent(_tok);
+}
 async function post(url, body){
-  const r=await fetch(url,{method:'POST', headers:{'Content-Type':'application/json'}, body: body?JSON.stringify(body):'{}'});
+  const headers={'Content-Type':'application/json'};
+  if(_tok) headers['X-Dashboard-Token']=_tok;
+  const r=await fetch(withTok(url),{method:'POST', headers, body: body?JSON.stringify(body):'{}'});
   return r.json();
 }
 document.getElementById('btnStart').onclick = async ()=>{
@@ -397,12 +424,23 @@ function renderLive(d){
   }
   const acct=live.account||{};
   const gate=live.last_gate||{};
+  const ready=live.entry_readiness||{};
   const eq=acct.equity==null?'n/a':('$'+money(acct.equity));
   const av=acct.available_margin==null?'n/a':('$'+money(acct.available_margin));
-  el.textContent = 'equity '+eq+' · available '+av+' · create_order '+(live.create_order_enabled?'ON':'OFF')+
+  el.textContent = 'ARM/WATCH · equity '+eq+' · available '+av+' · create_order '+(live.create_order_enabled?'ON':'OFF')+
     ' · '+(live.running?'running':'stopped')+' · '+(live.last_action||'idle');
-  if(gate.status){
-    msg.textContent = (gate.status||'')+' — '+(gate.reason||'');
+  const can=!!(live.can_enter||ready.can_enter);
+  const reason=ready.reason||gate.status||'defer_until_topup';
+  const need=ready.margin_need!=null?ready.margin_need:ready.margin_need_at_min_stop;
+  const avail=ready.avail!=null?ready.avail:acct.available_margin;
+  document.getElementById('canEnter').className = can?'yes':'no';
+  document.getElementById('canEnter').textContent = 'can_enter = '+(can?'true':'false');
+  document.getElementById('gateReason').textContent = 'reason = '+reason;
+  document.getElementById('gateNeed').textContent = 'margin_need ≈ '+(need==null?'—':('$'+money(need)))+' (full 2% @ ≥0.4% / 3×)';
+  document.getElementById('gateAvail').textContent = 'avail = '+(avail==null?'—':('$'+money(avail)))+
+    ' · equity = '+eq+' · floor = $1,000';
+  if(gate.status||ready.reason){
+    msg.textContent = (gate.reason||ready.reason||'')+(can?'':' — no smoke / no margin-cap');
   }
 }
 const _renderPaper = render;
@@ -449,6 +487,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
+        if not token_ok(self.path, dict(self.headers)):
+            self._send(401, b'{"error":"dashboard token required"}', "application/json")
+            return
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
             self._send(200, _INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
@@ -477,6 +518,9 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found", "text/plain")
 
     def do_POST(self) -> None:  # noqa: N802
+        if not token_ok(self.path, dict(self.headers)):
+            self._send(401, b'{"error":"dashboard token required"}', "application/json")
+            return
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length") or 0)
         raw_body = self.rfile.read(length) if length else b"{}"
@@ -538,11 +582,17 @@ def run_dashboard(
     _ = auto_seed_if_empty
 
     httpd = ThreadingHTTPServer((host, port), _Handler)
-    url = f"http://{host}:{port}/"
-    print(f"Open this in your browser: {url}")
-    print("H8b · paper + live watch · withdraw never · Ctrl+C to stop")
+    token = configured_token()
+    urls = dashboard_urls(host, port, token)
+    print(f"Open on this Mac: {urls[0]}")
+    if host in ("0.0.0.0", "::") or len(urls) > 1:
+        print("Phone (same Wi‑Fi as the Mac):")
+        for u in urls[1:] or urls:
+            print(f"  {u}")
+        print("Mac firewall: allow incoming TCP on port %s for python." % port)
+    print("H8b · paper + live watch · equity floor $1000 · withdraw never · Ctrl+C to stop")
     if open_browser:
-        threading.Timer(0.35, partial(webbrowser.open, url)).start()
+        threading.Timer(0.35, partial(webbrowser.open, urls[0])).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
