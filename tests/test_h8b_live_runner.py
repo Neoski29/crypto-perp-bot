@@ -280,6 +280,11 @@ def test_snapshot_includes_live_book_fields():
         assert book["open_trades"][0]["side"] == "long"
         assert book["open_trades"][0]["upnl"] == 2.0
         assert book["recent_fills"][0]["pnl"] == 3.5
+        assert book["open_trades"][0]["entry"] == 100_000.0
+        assert "entry" in book["recent_fills"][0]
+        assert "exit" in book["recent_fills"][0]
+        assert "opened_at" in book["recent_fills"][0]
+        assert "closed_at" in book["recent_fills"][0]
         assert book["equity_curve"][-1] == 1076.3
 
 

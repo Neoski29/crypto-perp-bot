@@ -160,7 +160,7 @@ class Store:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT symbol, side, entry, exit, size, pnl, fees, leverage, closed_at, meta_json
+                SELECT id, symbol, side, entry, exit, size, pnl, fees, leverage, closed_at, meta_json
                 FROM closed_trades ORDER BY id DESC LIMIT ?
                 """,
                 (n,),
@@ -169,6 +169,7 @@ class Store:
         for r in rows:
             out.append(
                 {
+                    "id": int(r["id"]),
                     "symbol": r["symbol"],
                     "side": r["side"],
                     "entry": r["entry"],
