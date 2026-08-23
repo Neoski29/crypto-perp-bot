@@ -52,7 +52,7 @@ def _oneline(label: str, report: dict) -> str:
     )
 
 
-def run_harness(*, maker: float, taker: float, stem: str) -> dict:
+def run_harness(*, maker: float, taker: float, stem: str, exit_slip_bp: float = 0.0) -> dict:
     from crypto_perp_bot.bot import PerpBot
     from crypto_perp_bot.config.settings import Settings
     from crypto_perp_bot.metrics.real_report import write_reports
@@ -91,7 +91,7 @@ def run_harness(*, maker: float, taker: float, stem: str) -> dict:
         fixed_leverage=3.0,
         maker_fee=maker,
         taker_fee=taker,
-        exit_slip_bp=0.0,
+        exit_slip_bp=float(exit_slip_bp),
         fill_on_signal=True,
     )
     report["fee_schedule"] = {"maker": maker, "taker": taker, "label": stem}
