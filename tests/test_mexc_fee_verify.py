@@ -85,6 +85,14 @@ def test_request_headers_keep_openapi_case(fv):
     assert "Request-time" not in combined
 
 
+def test_signed_headers_include_language_and_source(fv):
+    client = fv.MexcFuturesClient("k", "s")
+    headers = client._headers("1", "sig", "application/json")
+    assert headers["Language"] == "en-US"
+    assert headers["source"] == "web"
+    assert headers["Recv-Window"] == str(fv.RECV_WINDOW_S)
+
+
 def test_form_vs_json_signatures_differ(fv):
     access, secret, ts = "k", "s", "1"
     body = {"symbol": "BTC_USDT", "vol": 1}
@@ -244,7 +252,9 @@ def test_mocked_far_cancel_json_sign(fv, monkeypatch, capsys):
     rc = fv.main()
     out = capsys.readouterr().out.strip()
     assert rc == 0
-    assert out.startswith("fee_verify maker_bps=6 taker_bps=8 method=far_cancel success=true")
+    assert out.startswith("fee_verify maker_bps=? taker_bps=? method=far_cancel success=true")
+    assert "cancel_ok" in out
+    assert "writes_ok_no_fill_bps" in out
     assert "test-key-AAA" not in out
     assert "test-secret-BBB" not in out
     # official POST: JSON body signed (create uses json variant)
@@ -395,10 +405,12 @@ def test_verify_500_reports_fee_rate_and_legacy_403(fv, monkeypatch, capsys):
     rc = fv.main()
     out = capsys.readouterr().out.strip()
     assert rc == 1
-    assert out.startswith("fee_verify maker_bps=6 taker_bps=8 method=far_cancel success=false")
+    assert out.startswith("fee_verify maker_bps=? taker_bps=? method=far_cancel success=false")
     assert "create_fail:500" in out
     assert "write_gate_500" in out
     assert "legacy_post=403" in out
+    assert "fill_bps=need_write" in out
+    assert "get_fees=" in out
     assert "test-key-AAA" not in out
     assert "test-secret-BBB" not in out
 

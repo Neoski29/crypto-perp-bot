@@ -1,90 +1,64 @@
 # MEXC futures fee-verify (LIVE strategy LOCKED)
 
-`scripts/mexc_fee_verify.py` is a **fee-verify-only** OPEN-API probe. It does not start H8b, does not run a live loop, and caps size at **vol=1**. No secrets in this repo.
+`scripts/mexc_fee_verify.py` is **fee-verify only**. No H8b loop. vol=1. No secrets in this repo.
 
 ```bash
 python3 scripts/mexc_fee_verify.py
-# one stdout line:
+# one line:
 # fee_verify maker_bps=? taker_bps=? method=far_cancel|min_roundtrip success=true/false detail=...
 ```
 
-Env: `MEXC_API_KEY` + `MEXC_API_SECRET` (never printed). `MEXC_FEE_VERIFY_ROUNDTRIP=0` skips min market open+close.
+`MEXC_API_KEY` + `MEXC_API_SECRET` (never printed). `MEXC_FEE_VERIFY_ROUNDTRIP=0` skips the min market fill.
 
-## RCA — `order/create` code=500 (writes blocked)
+**GET-only 6/8 bps is not a pass.** `maker_bps` / `taker_bps` are **fill** fields (`makerFee`/`takerFee`/`deals.fee`). Schedule rates go in `detail` as `get_fees=…` only.
 
-**Cause:** OPEN-API **write gate** on this UID/key/region. MEXC returns a generic `success=false code=500 Internal error` on **every write POST**. This is **not** a bad signature, missing create field, or bad BTC_USDT size.
+## RCA — writes still 500
 
-Evidence on Pedro’s trade key (reads OK, writes dead):
+Every write POST on Pedro’s trade key is `success=false code=500 Internal error` (`create`, `submit`, `change_leverage`). Private GET and HMAC are fine (no 602). Same 500 on `change_leverage` means it is **not** a missing create field or bad BTC_USDT tick.
 
-| Call | Result |
-| --- | --- |
-| GET asset / positions / fee rates | OK |
-| HMAC OPEN-API sign | OK (no **602**) |
-| POST `/order/create`, `/order/submit`, `/position/change_leverage` on **api.mexc.com** | **500 Internal error** (far and near limit, isolated lev5, vol=1) |
-| Same writes after retries | **510** too frequent (rate limit — stop) |
-| POST **contract.mexc.com** | HTTP **403** (host retired 2026-01-19; use `https://api.mexc.com`) |
-| UI “Order Placing” | ON — **does not** unlock OPEN-API writes by itself |
+MEXC maps this to generic 500 (the integration-guide failure example). Named codes would be **406** IP, **506** unknown source, **510** rate, **511/704** no write perm, **6001** trading forbidden.
 
-If the key lacked Order Placing, docs name **511** / **704**, not 500. IP mismatch is **406**. Trading forbidden is **6001**. Pedro is getting the **generic 500** the integration guide itself uses as the failure example (`系统内部错误`). Same 500 on `change_leverage` proves it is not “wrong price/vol”.
+Likely **account/region OPEN-API write gate**. UI Order Placing ON does not unlock OPEN-API. `contract.mexc.com` POST **403** (host retired 2026-01-19). After spam: **510** — stop.
 
-Likely venue-side reasons (MEXC Support / API Telegram must confirm which):
+Script hardening (code-side, may matter once the gate clears; will not invent a WEB/`u_id` session bypass):
 
-1. **Region / regulatory API-futures block** — Jun 2026 fee note: “API product availability may vary by region.”
-2. **Key created before Futures API writes** (launched **2026-03-31**) and never **recreated** with Futures Order Placing after KYC.
-3. **Web/App futures ≠ OPEN-API writes** — UI can trade; OPEN-API place stays gated.
-4. Risk-control / futures-agreement / advanced KYC sometimes wrapped as 500 instead of 6009/6026.
+- Headers: `ApiKey`, `Request-Time`, `Signature`, `Recv-Window` (seconds, max 60), `Language: en-US`, `source: web` then `OPEN-API` (docs sources APP/WEB/OPEN-API; **506** unknown source).
+- Official create body first: `symbol,price,vol,side,type,openType` + `leverage` on open. No request `ts`. No `positionType` on create.
+- Optional: `externalOid`, `positionMode`, `reduceOnly` (one-way only).
+- Host: `https://api.mexc.com` only for real writes.
+- Stop on 510. Rate limit on create is ~4 / 2s.
 
-**Not the cause:** kv vs JSON sign (602 fixed); missing `ts` or `positionType` on create (those are **not** create request fields); minVol/volUnit (minVol=1, vol=1); priceUnit 0.1.
+BTC_USDT: minVol=1, volUnit=1, priceUnit=0.1, contractSize=0.0001.
 
-BTC_USDT contract (Pedro): `minVol=1`, `volUnit=1`, `priceUnit=0.1`, `contractSize=0.0001`.
+| Label | Maker | Taker | Use |
+| --- | --- | --- | --- |
+| GET `tiered_fee_rate/v2` real* | 0.0006 | 0.0008 | schedule only |
+| GET `contract/fee_rate` | 0 | 0.0001 | UI-style; ignore for paper |
+| API fee note (2026-06-01) | 0.06% | 0.08% | matches tiered_v2 |
 
-Fees (paper must use **API**, not UI promo):
+## Pedro unlock checklist (same UID as the trade key)
 
-| Source | Maker | Taker |
-| --- | --- | --- |
-| GET `tiered_fee_rate/v2` `realMakerFee` / `realTakerFee` | **0.0006** (6 bps) | **0.0008** (8 bps) |
-| GET `contract/fee_rate` | 0 | 0.0001 |
-| MEXC API Futures fee note (from 2026-06-01) | 0.06% | 0.08% |
+Do **one** `python3 scripts/mexc_fee_verify.py` after each change (`MEXC_FEE_VERIFY_ROUNDTRIP=0` until create works, then allow one min fill). Stop if `rate_510_stop`.
 
-## Official `/api/v1/private/order/create` fields
-
-Permission: **Order Placing**. Body JSON camelCase. Host: `https://api.mexc.com`.
-
-| Field | Required | Notes |
-| --- | --- | --- |
-| `symbol` | yes | `BTC_USDT` |
-| `price` | yes | decimal; tick `priceUnit` |
-| `vol` | yes | contract count; cap 1 |
-| `side` | yes | 1 open long, 2 close short, 3 open short, 4 close long |
-| `type` | yes | 1 limit, 2 post-only, 5 market |
-| `openType` | yes | 1 isolated, 2 cross |
-| `leverage` | when **opening** | isolated lev5 here |
-| `externalOid` | no | unique client id |
-| `positionMode` | no | 1 hedge, 2 one-way; must match account |
-| `reduceOnly` | no | **one-way only** |
-| `positionId` | no | close path |
-
-**Do not send on create:** `ts` (success **response** only), `positionType` (used on `/position/change_leverage`, not create).
-
-## Pedro checklist — unlock writes
-
-Do this on the **same UID** as the trade key. Recheck with **one** `create` after each change (avoid 510).
-
-1. **KYC** — Futures Order Placing cannot be enabled without it ([integration guide](https://www.mexc.com/api-docs/futures/integration-guide)).
-2. **Futures agreement** — Web/App: open Futures once, accept the futures / risk agreement, confirm the account can place a **manual** BTC_USDT order.
-3. **API Management → create a new key** (do not only edit a pre-2026-03-31 key). Notes filled; “Risk Reminders for API Users” ticked.
-4. **Futures key scope only** (Spot all off; Withdraw off):
+1. **KYC** — required to enable Futures Order Placing ([guide](https://www.mexc.com/api-docs/futures/integration-guide)).
+2. **Futures agreement** — Web/App: open Futures, accept risk/futures agreement, place one **manual** BTC_USDT order so the contract account is live.
+3. **Main vs sub** — run the script with the key of the UID that holds USDT-M. Sub-account needs its own Futures Order Placing.
+4. **New API key** after **2026-03-31** (API Futures launch). Do not only edit a pre-launch key. Profile → **API Management** → Create. Notes required. Tick **Risk Reminders for API Users**.
+5. **Futures boxes only** (Spot off, Withdraw off):
    - Account → **View Account Details**
    - Trade → **View Order Details**
    - Trade → **Order Placing** ON  
-   If the UI still shows Order Placing as “Not Supported”, writes will stay 500 — contact [MEXC API Support](https://t.me/MEXCAPIsupport).
-5. **API Trading / OPEN-API** — if the form has a separate **API Trading** / **Futures API** toggle from Web/App, turn it **ON**. UI Order Placing ON is not enough.
-6. **IP whitelist**
-   - **Empty:** key works from any IP, **90-day** expiry; renew under My API Key → Renew.
-   - **Set:** must include the **exact outbound IPv4** of the box that runs the script. Wrong IP is **406**, not 500 — still fix it if set.
-7. **Position mode** — Futures UI hedge vs one-way must match `GET /api/v1/private/position/position_mode` (1 hedge, 2 one-way). Script sends `positionMode` to match; do not switch mode with open orders.
-8. **Region** — if the UID is in a jurisdiction where API Futures is withheld, Support must say so; no client field fixes 500.
-9. **Host** — only `https://api.mexc.com`. `contract.mexc.com` POST = 403.
-10. After unlock, run `python3 scripts/mexc_fee_verify.py` **once**. Success line has `success=true`. If still `write_gate_500`, paste the one-liner to API Support (no keys).
+   If Order Placing is **Not Supported**, writes stay 500 → [API Support](https://t.me/MEXCAPIsupport).
+6. **API Trading / OPEN-API toggle** — if the form has a switch separate from Web/App Order Placing, turn **API Trading / Futures API** ON. Web trading ≠ OPEN-API writes.
+7. **Trading Pairs → Set** — My API Key → **Trading Pairs** → include **BTC_USDT** futures (or All API futures pairs). A spot-only pair list can block contract writes.
+8. **IP whitelist**
+   - Empty: any IP, **90-day** expiry (Renew 5 days before).
+   - Set: exact **outbound IPv4** of the machine that runs the script (`curl -4 ifconfig.me`). Wrong IP is **406**, not 500 — still fix it.
+9. **Position mode** — Futures UI hedge vs one-way = `GET /position/position_mode` (1 hedge, 2 one-way). No open orders when switching.
+10. **Region** — Jun 2026 note: API product availability varies by jurisdiction. If the UID is blocked, only Support can lift it.
+11. **Host** — `https://api.mexc.com`. Never `contract.mexc.com` for POST.
+12. **Pass line** — `success=true` and `cancel_ok` (far_cancel) or `mkt_open_ok` (min fill). Fill bps only when `fees=order_fill` / `fees=fill`. If still `write_gate_500`, paste the one-liner to Support (no keys).
 
-LIVE H8b stays locked until writes work **and** paper gate + human sign-off.
+Do **not** use WEB/`u_id` cookie clients. This probe is OPEN-API only.
+
+LIVE H8b stays locked until a true write/fill **and** paper gate + human sign-off.

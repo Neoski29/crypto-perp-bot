@@ -4,7 +4,7 @@
 Sign (OPEN-API): HMAC-SHA256(secret, accessKey + Request-Time + paramString) hexdigest.
 GET/DELETE: paramString = sorted key=value joined by & (drop nulls; snake_case query).
 POST: paramString = exact body bytes as UTF-8 (official: compact JSON, no key sort).
-Headers: ApiKey, Request-Time (ms string), Signature; Recv-Window optional, unsigned.
+Headers: ApiKey, Request-Time (ms), Signature, Recv-Window (sec), Language, source.
 Path params unsigned. Empty query/body => "". 602=form-kv; 500=write gate (not re-sign); 510=stop.
 """
 
@@ -47,6 +47,13 @@ OFFICIAL_CREATE_REQUIRED = ("symbol", "price", "vol", "side", "type", "openType"
 
 # POST sign/body variants for 602 "Confirming signature failed"
 POST_VARIANTS = ("json", "form")
+# Docs request sources: APP / WEB / OPEN-API. 506 = unknown source.
+# Language defaults to Chinese if omitted.
+HEADER_PROFILES: tuple[dict[str, str], ...] = (
+    {"source": "web", "Language": "en-US"},
+    {"source": "OPEN-API", "Language": "en-US"},
+    {"Language": "en-US"},
+)
 
 
 class _CasedRequest(urllib.request.Request):
@@ -190,20 +197,25 @@ class MexcFuturesClient:
         self.last_create_path = CREATE_PATHS[0]
         self.last_create_label = "base"
         self.last_create_tries = 0
+        self.last_header_profile = "web+en"
+        self.extra_headers: dict[str, str] = dict(HEADER_PROFILES[0])
         self._ctx = _ssl_context()
 
     def _now_ms(self) -> str:
         return str(int(time.time() * 1000) + self.time_offset_ms)
 
     def _headers(self, timestamp_ms: str, signature: str, content_type: str) -> dict[str, str]:
-        return {
+        headers = {
             "ApiKey": self.access_key,
             "Request-Time": timestamp_ms,
             "Signature": signature,
             "Content-Type": content_type,
             "Recv-Window": str(RECV_WINDOW_S),
+            "Language": "en-US",
             "User-Agent": "crypto-perp-bot-fee-verify/1",
         }
+        headers.update(self.extra_headers)
+        return headers
 
     def _open(self, req: urllib.request.Request, timeout: float = 15.0) -> tuple[int, bytes]:
         try:
@@ -637,10 +649,31 @@ def place_order(
 ) -> Any:
     last: Any = None
     tries = 0
+    official = official_create_body(price, vol, side, order_type)
+    # Header profiles first (506 unknown source / Language) — one official body.
+    for extra in HEADER_PROFILES:
+        client.extra_headers = dict(extra)
+        client.last_header_profile = "+".join(sorted(extra)) or "bare"
+        tries += 1
+        payload, _ = client.post_retry_602(CREATE_PATHS[0], official)
+        last = payload
+        client.last_create_path = CREATE_PATHS[0]
+        client.last_create_label = f"official+{client.last_header_profile}"
+        client.last_create_tries = tries
+        if _ok(payload):
+            return payload
+        if _is_510(payload):
+            return payload
+        if not (_is_500(payload) or _is_602(payload)):
+            return payload
+    client.extra_headers = dict(HEADER_PROFILES[0])
+    client.last_header_profile = "web+en"
     for path in CREATE_PATHS:
         for label, body in order_body_variants(
             price, vol, side, order_type, account_pos_mode=account_pos_mode
         ):
+            if label == "base":
+                continue
             tries += 1
             payload, _variant = client.post_retry_602(path, body)
             last = payload
@@ -877,13 +910,11 @@ def verify() -> str:
         )
         if not _ok(created):
             rates = fee_rate(client)
-            r_maker, r_taker, r_src = (
-                bps_from_fee_rate(rates) if rates else (None, None, "none")
-            )
-            maker_bps, taker_bps = r_maker, r_taker
+            _gm, _gt, r_src = bps_from_fee_rate(rates) if rates else (None, None, "none")
             fail = f"create_fail:{_code(created)}:{_msg(created)}"
             extra = [
                 fail,
+                f"hdr={client.last_header_profile}",
                 f"last={client.last_create_label}",
                 f"tries={client.last_create_tries}",
                 f"path={client.last_create_path.split('/')[-1]}",
@@ -895,10 +926,11 @@ def verify() -> str:
                 extra.append("write_gate_500")
                 extra.append(probe_legacy_create(client, far_px))
             if rates:
-                extra.append(f"fees={r_src}")
+                extra.append(f"get_fees={r_src}")
+            extra.append("fill_bps=need_write")
             return one_line(
-                maker_bps=maker_bps,
-                taker_bps=taker_bps,
+                maker_bps=None,
+                taker_bps=None,
                 method=method,
                 success=False,
                 detail=redact(",".join(notes + extra), access_key, secret),
@@ -928,15 +960,11 @@ def verify() -> str:
             )
         notes.append("cancel_ok")
         order = get_order(client, order_id)
-        o_maker, o_taker = bps_from_order(order, size)
-        rates = fee_rate(client)
-        r_maker, r_taker, r_src = bps_from_fee_rate(rates) if rates else (None, None, "none")
-        maker_bps = o_maker if o_maker is not None else r_maker
-        taker_bps = o_taker if o_taker is not None else r_taker
-        if o_maker is None and o_taker is None:
-            notes.append(f"fees={r_src}")
+        maker_bps, taker_bps = bps_from_order(order, size)
+        if maker_bps is None and taker_bps is None:
+            notes.append("fill_bps=none_far")
         else:
-            notes.append("fees=order")
+            notes.append("fees=order_fill")
 
         need_rt = (maker_bps is None or taker_bps is None) and allow_roundtrip() and flat
         if need_rt:
@@ -974,10 +1002,14 @@ def verify() -> str:
                             taker_bps = d_taker if d_taker is not None else f_taker
                         if maker_bps is None:
                             maker_bps = d_maker if d_maker is not None else f_maker
+            if maker_bps is not None or taker_bps is not None:
+                notes.append("fees=fill")
 
-        success = bool(order_id) and (maker_bps is not None and taker_bps is not None)
-        if not success:
-            notes.append("fees_missing")
+        writes_ok = bool(order_id)
+        fill_ok = maker_bps is not None or taker_bps is not None
+        success = writes_ok
+        if writes_ok and not fill_ok:
+            notes.append("writes_ok_no_fill_bps")
         return one_line(
             maker_bps=maker_bps,
             taker_bps=taker_bps,
