@@ -244,6 +244,45 @@ def test_daily_kill_flattens():
         assert ex.created  # reduce-only
 
 
+def test_snapshot_includes_live_book_fields():
+    with tempfile.TemporaryDirectory() as td:
+        ex = FakeExchange()
+        ex.positions = [
+            {
+                "symbol": "BTC/USDT:USDT",
+                "side": "long",
+                "contracts": 0.01,
+                "entryPrice": 100_000.0,
+                "markPrice": 100_200.0,
+                "unrealizedPnl": 2.0,
+                "leverage": 3,
+            }
+        ]
+        ex.trades = [
+            {
+                "symbol": "BTC/USDT:USDT",
+                "side": "sell",
+                "datetime": "2026-08-23T12:00:00.000Z",
+                "info": {"profit": "3.5"},
+            }
+        ]
+        ex.balance = {"USDT": {"free": 1076.3, "used": 0.0, "total": 1076.3}}
+        sess = _session(td, ex, live=True)
+        sess.live_equity = 1076.3
+        sess.available_margin = 1076.3
+        sess.day_start_equity = 1000.0
+        sess.want_running = True
+        sess.loop_running = True
+        book = sess.dashboard_snapshot()
+        assert book["equity"] == 1076.3
+        assert book["profit_today"] == 76.3
+        assert book["open_trades"][0]["symbol"] == "BTCUSDT"
+        assert book["open_trades"][0]["side"] == "long"
+        assert book["open_trades"][0]["upnl"] == 2.0
+        assert book["recent_fills"][0]["pnl"] == 3.5
+        assert book["equity_curve"][-1] == 1076.3
+
+
 def test_step_arms_without_replay():
     candles = []
     for i in range(5):

@@ -281,6 +281,106 @@ class MexcCcxtBroker(MexcClientInterface):
         except Exception:
             return self.fetch_open_orders(symbol)
 
+    def fetch_my_trades(self, symbol: Optional[str] = None, limit: int = 20) -> list[dict[str, Any]]:
+        """Best-effort recent fills via ccxt.mexc. Empty when none or no keys."""
+        if not self.has_keys() and self._exchange is None:
+            return []
+        try:
+            return list(
+                self.exchange.fetch_my_trades(
+                    self._ccxt_sym(symbol or self.venue_symbol), limit=limit
+                )
+                or []
+            )
+        except Exception:
+            return []
+
+    def _venue_sym(self, symbol: Optional[str]) -> str:
+        s = (symbol or self.venue_symbol or "").upper()
+        if "BTC" in s and "USDT" in s:
+            return LIVE_SYMBOL
+        if "/" in s:
+            return s.split("/")[0] + "USDT"
+        return s.replace(":USDT", "").replace("/", "") or LIVE_SYMBOL
+
+    def open_trades_for_ui(self, symbol: Optional[str] = None) -> list[dict[str, Any]]:
+        """Normalize fetch_positions for the phone dashboard."""
+        rows: list[dict[str, Any]] = []
+        for pos in self.fetch_positions(symbol):
+            qty = abs(float(pos.get("contracts") or 0))
+            if qty <= 0:
+                continue
+            side = str(pos.get("side") or "").lower()
+            if side in ("buy",):
+                side = "long"
+            elif side in ("sell",):
+                side = "short"
+            upnl = pos.get("unrealizedPnl")
+            if upnl is None:
+                upnl = pos.get("unrealized_pnl") or 0
+            entry = pos.get("entryPrice") or pos.get("entry_price") or 0
+            mark = pos.get("markPrice") or pos.get("mark_price")
+            rows.append(
+                {
+                    "symbol": self._venue_sym(str(pos.get("symbol") or "")),
+                    "side": side or "long",
+                    "entry": None if not entry else float(entry),
+                    "size": qty,
+                    "upnl": float(upnl or 0),
+                    "mark": None if mark in (None, "") else float(mark),
+                    "leverage": pos.get("leverage"),
+                }
+            )
+        return rows
+
+    def recent_fills_for_ui(self, n: int = 20, symbol: Optional[str] = None) -> list[dict[str, Any]]:
+        """Last N exchange fills / closed orders. Empty list when none."""
+        trades: list[dict[str, Any]] = []
+        try:
+            trades = self.fetch_my_trades(symbol=symbol, limit=n)
+        except Exception:
+            trades = []
+        if not trades:
+            try:
+                orders = self.fetch_orders(symbol=symbol, limit=n)
+                trades = [
+                    o
+                    for o in orders
+                    if str(o.get("status") or "").lower() in ("closed", "filled")
+                ]
+            except Exception:
+                trades = []
+        out: list[dict[str, Any]] = []
+        for t in trades[:n]:
+            info = t.get("info") if isinstance(t.get("info"), dict) else {}
+            pnl = (
+                t.get("pnl")
+                or t.get("realizedPnl")
+                or info.get("profit")
+                or info.get("realisedPnl")
+                or info.get("realizedPnl")
+                or 0
+            )
+            when = t.get("datetime") or t.get("closed_at") or t.get("timestamp")
+            if isinstance(when, (int, float)):
+                when = datetime.fromtimestamp(float(when) / 1000.0, tz=timezone.utc).isoformat()
+            side = str(t.get("side") or "").lower()
+            if side == "buy":
+                side = "long"
+            elif side == "sell":
+                side = "short"
+            out.append(
+                {
+                    "symbol": self._venue_sym(str(t.get("symbol") or "")),
+                    "side": side,
+                    "pnl": float(pnl or 0),
+                    "closed_at": str(when or ""),
+                    "price": t.get("price"),
+                    "amount": t.get("amount") or t.get("filled"),
+                }
+            )
+        return out
+
     def ensure_isolated_leverage(
         self, symbol: str = LIVE_SYMBOL, leverage: float = LIVE_MAX_LEVERAGE
     ) -> dict[str, Any]:

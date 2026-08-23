@@ -18,6 +18,7 @@ services:
       - .env
     environment:
       REQUIRE_DASHBOARD_TOKEN: "1"
+      DASHBOARD_LIVE_ONLY: "1"
       DB_PATH: /data/bot.db
     volumes:
       - h8b-data:/data

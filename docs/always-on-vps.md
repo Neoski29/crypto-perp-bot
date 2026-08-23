@@ -19,6 +19,8 @@ Cloud agents still have **no keys**. This repo ships the package only. You paste
 
 Do **not** publish port `8787` on the public NIC. Compose binds it to `127.0.0.1` only (debug). Phones use Caddy, the tunnel, or Fly.
 
+The phone HTTPS URL is **live-only** (`DASHBOARD_LIVE_ONLY=1`): live MEXC equity and trades, no paper chrome.
+
 ## One-time on the VPS
 
 Trade-only MEXC key. **Withdrawals OFF.** Isolated USDT-M. Do not run a second live process on the Mac at the same time (double-arm).
@@ -38,6 +40,7 @@ MEXC_API_KEY=...
 MEXC_API_SECRET=...
 DASHBOARD_TOKEN=...          # long random string; required
 REQUIRE_DASHBOARD_TOKEN=1
+DASHBOARD_LIVE_ONLY=1        # phone URL: live UI only (no paper)
 DB_PATH=/data/bot.db
 DASHBOARD_PUBLIC_URL=https://h8b.example.com
 H8B_DOMAIN=h8b.example.com   # Caddy profile only
