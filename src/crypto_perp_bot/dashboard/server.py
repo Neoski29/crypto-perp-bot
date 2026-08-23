@@ -16,6 +16,9 @@ from urllib.parse import urlparse
 
 from crypto_perp_bot.paper_live import H8bPaperSession, get_session
 
+_INCLUDE_LIVE = False
+_LIVE_SESSION = None
+
 
 def _session() -> H8bPaperSession:
     os.environ.setdefault("EXECUTION_MODE", "paper")
@@ -52,6 +55,7 @@ def _snapshot() -> dict[str, Any]:
         "mode": "paper",
         "db_path": str(bot.store.db_path),
         **extra,
+        "live": _live_snapshot() if _INCLUDE_LIVE else None,
     }
 
 
@@ -77,6 +81,43 @@ def resume_trading() -> dict[str, Any]:
 def exit_position(symbol: str | None = None) -> dict[str, Any]:
     """Close one paper position, or all if symbol is None/empty."""
     return _session().exit_position(symbol)
+
+
+def _live_session():
+    global _LIVE_SESSION
+    if _LIVE_SESSION is not None:
+        return _LIVE_SESSION
+    from crypto_perp_bot.live.runner import get_live_session
+
+    _LIVE_SESSION = get_live_session()
+    return _LIVE_SESSION
+
+
+def _live_snapshot() -> dict[str, Any]:
+    try:
+        sess = _live_session()
+        extra = sess.snapshot_extra()
+        extra["ok"] = True
+        return extra
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def start_h8b_live() -> dict[str, Any]:
+    """Arm H8b live watch. create_order still gated (defer_until_topup / dry-run)."""
+    return _live_session().start()
+
+
+def pause_h8b_live() -> dict[str, Any]:
+    return _live_session().pause()
+
+
+def resume_h8b_live() -> dict[str, Any]:
+    return _live_session().resume()
+
+
+def flatten_h8b_live() -> dict[str, Any]:
+    return _live_session().flatten("dashboard flatten")
 
 
 _INDEX_HTML = r"""<!DOCTYPE html>
@@ -193,12 +234,25 @@ _INDEX_HTML = r"""<!DOCTYPE html>
       <button id="btnExitAll" type="button" class="ghost">Exit all open trades</button>
     </div>
     <div class="row">
-      <button type="button" disabled title="Not available in paper">Transfer profits to wallet</button>
-      <span class="hint">Disabled forever in this paper build — LIVE LOCKED</span>
+      <button type="button" disabled title="Withdraw never">Transfer profits to wallet</button>
+      <span class="hint">Withdraw / transfer never — paper or live</span>
     </div>
   </details>
 
-  <footer>Paper / simulated fills only · live exchange keys stay locked · local on your Mac</footer>
+  <div class="card" id="liveCard">
+    <h2>H8b live (ccxt.mexc) · HARD CAPS</h2>
+    <div class="hint" id="liveCaps">signal_15m_maker · 2% · lev≤3× isolated · daily −3% · max 1/UTC day · defer_until_topup if 2% margin does not fit</div>
+    <div class="hint" id="liveStatus" style="margin-top:8px">Watch/arm only until Mac keys + --live-orders and the 2% gate pass.</div>
+    <div class="row">
+      <button id="btnLiveArm" type="button">Arm H8b live watch</button>
+      <button id="btnLivePause" type="button" class="ghost">Pause live</button>
+      <button id="btnLiveResume" type="button" class="ghost">Resume live</button>
+      <button id="btnLiveFlatten" type="button" class="ghost">Flatten live</button>
+    </div>
+    <div class="hint" id="liveMsg">create_order stays gated. No 1-contract smoke from this UI.</div>
+  </div>
+
+  <footer>Paper fills + live watch on your Mac · withdraw never · cloud has no keys</footer>
 </div>
 <script>
 function money(n){
@@ -333,6 +387,48 @@ async function exitOne(sym){
   document.getElementById('msg').textContent = j.note||('Closed '+sym);
   tick();
 }
+function renderLive(d){
+  const live=d.live;
+  const el=document.getElementById('liveStatus');
+  const msg=document.getElementById('liveMsg');
+  if(!live){
+    el.textContent='Live panel idle — use perp-bot live start or dashboard --live.';
+    return;
+  }
+  const acct=live.account||{};
+  const gate=live.last_gate||{};
+  const eq=acct.equity==null?'n/a':('$'+money(acct.equity));
+  const av=acct.available_margin==null?'n/a':('$'+money(acct.available_margin));
+  el.textContent = 'equity '+eq+' · available '+av+' · create_order '+(live.create_order_enabled?'ON':'OFF')+
+    ' · '+(live.running?'running':'stopped')+' · '+(live.last_action||'idle');
+  if(gate.status){
+    msg.textContent = (gate.status||'')+' — '+(gate.reason||'');
+  }
+}
+const _renderPaper = render;
+render = function(d){ _renderPaper(d); renderLive(d); };
+document.getElementById('btnLiveArm').onclick = async ()=>{
+  document.getElementById('liveMsg').textContent='Arming H8b live watch…';
+  const j=await post('/api/live/start');
+  document.getElementById('liveMsg').textContent = j.note||j.error||'Armed';
+  tick();
+};
+document.getElementById('btnLivePause').onclick = async ()=>{
+  const j=await post('/api/live/pause');
+  document.getElementById('liveMsg').textContent = j.note||'Paused';
+  tick();
+};
+document.getElementById('btnLiveResume').onclick = async ()=>{
+  const j=await post('/api/live/resume');
+  document.getElementById('liveMsg').textContent = j.note||'Resumed';
+  tick();
+};
+document.getElementById('btnLiveFlatten').onclick = async ()=>{
+  if(!confirm('Flatten LIVE H8b on MEXC (cancel + reduce-only close)? Withdraw never.')) return;
+  const j=await post('/api/live/flatten');
+  document.getElementById('liveMsg').textContent = j.reason||j.note||'Flatten requested';
+  tick();
+};
 tick(); setInterval(tick, 2000);
 </script>
 </body>
@@ -364,10 +460,17 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
             return
+        if path == "/api/live/snapshot":
+            try:
+                raw = json.dumps(_live_snapshot(), default=str).encode("utf-8")
+                self._send(200, raw, "application/json")
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, json.dumps({"error": str(exc)}).encode(), "application/json")
+            return
         if path == "/api/health":
             self._send(
                 200,
-                b'{"ok":true,"paper":true,"live_locked":true,"strategy":"H8b"}',
+                b'{"ok":true,"paper":true,"strategy":"H8b","live_watch":true}',
                 "application/json",
             )
             return
@@ -391,6 +494,14 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/api/exit":
                 sym = (body.get("symbol") or "").strip() or None
                 out = exit_position(sym)
+            elif path == "/api/live/start":
+                out = start_h8b_live()
+            elif path == "/api/live/pause":
+                out = pause_h8b_live()
+            elif path == "/api/live/resume":
+                out = resume_h8b_live()
+            elif path == "/api/live/flatten":
+                out = flatten_h8b_live()
             else:
                 self._send(404, b"not found", "text/plain")
                 return
@@ -405,18 +516,31 @@ def run_dashboard(
     port: int = 8787,
     open_browser: bool = True,
     auto_seed_if_empty: bool = False,
+    include_live: bool = False,
+    live_session: Any = None,
 ) -> None:
-    os.environ["EXECUTION_MODE"] = "paper"
+    global _INCLUDE_LIVE, _LIVE_SESSION
+    _INCLUDE_LIVE = bool(include_live)
+    if live_session is not None:
+        _LIVE_SESSION = live_session
+        _INCLUDE_LIVE = True
+    if not include_live:
+        os.environ.setdefault("EXECUTION_MODE", "paper")
     session = get_session()
     if session.want_running:
         session.start()
-        print("Resumed H8b paper loop (persisted session). LIVE LOCKED.")
+        print("Resumed H8b paper loop (persisted session).")
+    if _INCLUDE_LIVE:
+        live = _live_session()
+        if live.want_running and not live.loop_running:
+            live.start()
+            print("Resumed H8b live watch (create_order still gated).")
     _ = auto_seed_if_empty
 
     httpd = ThreadingHTTPServer((host, port), _Handler)
     url = f"http://{host}:{port}/"
     print(f"Open this in your browser: {url}")
-    print("H8b · PAPER · LIVE LOCKED · public 5m + simulated fills · Ctrl+C to stop")
+    print("H8b · paper + live watch · withdraw never · Ctrl+C to stop")
     if open_browser:
         threading.Timer(0.35, partial(webbrowser.open, url)).start()
     try:
@@ -424,9 +548,15 @@ def run_dashboard(
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
-        session.want_running = session.want_running
         session.persist_session()
         session.stop_loop()
+        if _INCLUDE_LIVE:
+            try:
+                live = _live_session()
+                live.persist_session()
+                live.stop_loop()
+            except Exception:
+                pass
         httpd.server_close()
 
 

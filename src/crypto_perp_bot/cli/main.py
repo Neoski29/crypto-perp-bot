@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from typing import Optional
 
 import click
 from rich.console import Console
@@ -24,7 +25,7 @@ def _bot(**kwargs):
 @click.group()
 @click.version_option(package_name="crypto-perp-bot")
 def cli() -> None:
-    """Paper-first USDT-M perpetual bot (no live orders)."""
+    """H8b paper + gated live (ccxt.mexc). Withdraw never."""
 
 
 @cli.command("status")
@@ -381,13 +382,25 @@ def sim_cmd(
 @click.option("--host", default="127.0.0.1", show_default=True)
 @click.option("--port", default=8787, show_default=True, type=int)
 @click.option("--no-browser", is_flag=True, help="Do not auto-open browser")
-def dashboard_cmd(host: str, port: int, no_browser: bool) -> None:
-    """Thin Mac-friendly paper dashboard (local browser). H8b paper; no live orders."""
-    os.environ["EXECUTION_MODE"] = "paper"
+@click.option(
+    "--live",
+    "live_mode",
+    is_flag=True,
+    help="Include H8b live watch panel (create_order still gated)",
+)
+def dashboard_cmd(host: str, port: int, no_browser: bool, live_mode: bool) -> None:
+    """Mac dashboard. Default paper. --live adds H8b ccxt watch / gated live."""
     from crypto_perp_bot.dashboard import run_dashboard
 
-    console.print("[bold]H8b paper dashboard[/bold] — LIVE LOCKED, simulated fills only.")
-    run_dashboard(host=host, port=port, open_browser=not no_browser)
+    if live_mode:
+        console.print(
+            "[bold]H8b dashboard[/bold] — paper + live watch. "
+            "create_order gated (defer_until_topup / --live-orders)."
+        )
+    else:
+        os.environ["EXECUTION_MODE"] = "paper"
+        console.print("[bold]H8b paper dashboard[/bold] — paper fills. Live panel available via --live.")
+    run_dashboard(host=host, port=port, open_browser=not no_browser, include_live=live_mode)
 
 
 @cli.command("kill")
@@ -397,6 +410,157 @@ def kill_cmd(reason: str) -> None:
     bot = _bot()
     result = bot.trigger_kill(reason)
     console.print_json(data=result)
+
+
+@cli.group("live")
+def live_grp() -> None:
+    """H8b live (ccxt.mexc swap only) under HARD CAPS. Withdraw never."""
+
+
+def _live_session(
+    *,
+    allow_live_orders: bool = False,
+    allow_smoke_1_contract: bool = False,
+    dry_run: Optional[bool] = None,
+):
+    from crypto_perp_bot.live.runner import get_live_session
+
+    return get_live_session(
+        allow_live_orders=allow_live_orders,
+        allow_smoke_1_contract=allow_smoke_1_contract,
+        dry_run=dry_run,
+    )
+
+
+@live_grp.command("start")
+@click.option(
+    "--live-orders",
+    is_flag=True,
+    help="Allow ccxt create_order when the full-2% gate passes (Mac + keys only)",
+)
+@click.option(
+    "--allow-smoke-1-contract",
+    is_flag=True,
+    help="Pedro-only: allow 1-contract smoke if 2% size is below exchange min",
+)
+@click.option("--watch-only", is_flag=True, help="Force dry-run / no create_order")
+@click.option("--with-dashboard", is_flag=True, help="Also open the local dashboard")
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=8787, show_default=True, type=int)
+@click.option("--no-browser", is_flag=True)
+def live_start_cmd(
+    live_orders: bool,
+    allow_smoke_1_contract: bool,
+    watch_only: bool,
+    with_dashboard: bool,
+    host: str,
+    port: int,
+    no_browser: bool,
+) -> None:
+    """Always-on H8b live. Default is watch/arm. create_order needs --live-orders + keys."""
+    from crypto_perp_bot.live.caps import LIVE_CAPS
+
+    if live_orders and not watch_only:
+        os.environ["EXECUTION_MODE"] = "live"
+    dry = True if watch_only or not live_orders else None
+    session = _live_session(
+        allow_live_orders=bool(live_orders) and not watch_only,
+        allow_smoke_1_contract=allow_smoke_1_contract,
+        dry_run=dry,
+    )
+    out = session.start()
+    console.print("[bold]H8b LIVE CAPS[/bold]")
+    console.print(
+        f"  strategy={LIVE_CAPS['strategy']}  signal={LIVE_CAPS['signal']}  "
+        f"client={LIVE_CAPS['client']}  lev≤{LIVE_CAPS['max_leverage']}× "
+        f"isolated  risk={LIVE_CAPS['risk_pct']:.0%}"
+    )
+    console.print(
+        f"  daily kill −{LIVE_CAPS['daily_kill_pct']:.0%}  max 1/UTC day  "
+        f"min stop {LIVE_CAPS['min_stop_pct']:.1%}  "
+        f"fees maker {LIVE_CAPS['maker_fee']:.2%} / taker {LIVE_CAPS['taker_fee']:.2%}"
+    )
+    console.print(
+        f"  create_order={session.broker.can_place_live()}  "
+        f"dry_run={session.broker.dry_run}  smoke_1c={allow_smoke_1_contract}"
+    )
+    console.print_json(data=out)
+    if with_dashboard:
+        from crypto_perp_bot.dashboard import run_dashboard
+
+        console.print("[bold]Dashboard[/bold] — live watch panel on. Ctrl+C stops both.")
+        run_dashboard(
+            host=host,
+            port=port,
+            open_browser=not no_browser,
+            include_live=True,
+            live_session=session,
+        )
+        return
+    console.print("Always-on loop running. Ctrl+C to stop. See docs/H8b-LIVE-MAC.md")
+    try:
+        while session.loop_running or session.want_running:
+            session._stop.wait(2.0)
+            if session._stop.is_set():
+                break
+    except KeyboardInterrupt:
+        console.print("\nStopping H8b live…")
+    finally:
+        session.want_running = False
+        session.persist_session()
+        session.stop_loop()
+
+
+@live_grp.command("status")
+@click.option("--json-out", "as_json", is_flag=True)
+def live_status_cmd(as_json: bool) -> None:
+    """Live caps + last gate (defer_until_topup) + account. No orders."""
+    session = _live_session(dry_run=True)
+    extra = session.snapshot_extra()
+    try:
+        session._refresh_account()
+        extra = session.snapshot_extra()
+    except Exception as exc:  # noqa: BLE001
+        extra["last_error"] = str(exc)
+    if as_json:
+        console.print_json(data=extra)
+        return
+    console.print("[bold]H8b live status[/bold]")
+    console.print(f"  client         : {extra.get('client')} {extra.get('ccxt_symbol')}")
+    console.print(f"  create_order   : {extra.get('create_order_enabled')} (dry_run={extra.get('dry_run')})")
+    acct = extra.get("account") or {}
+    eq = acct.get("equity")
+    av = acct.get("available_margin")
+    console.print(f"  live equity    : {eq if eq is not None else 'n/a (no keys / watch)'}")
+    console.print(f"  available mm   : {av if av is not None else 'n/a'}")
+    console.print(f"  last action    : {extra.get('last_action') or '-'}")
+    gate = extra.get("last_gate") or {}
+    if gate:
+        console.print(f"  last gate      : {gate.get('status')} — {gate.get('reason')}")
+    console.print(f"  halted         : {extra.get('halted')} ({extra.get('halt_reason') or '-'})")
+    console.print("  withdraw       : NEVER")
+
+
+@live_grp.command("pause")
+def live_pause_cmd() -> None:
+    """Pause new live entries. Does not flatten."""
+    session = _live_session()
+    console.print_json(data=session.pause())
+
+
+@live_grp.command("resume")
+def live_resume_cmd() -> None:
+    """Resume after user pause (caps still enforced)."""
+    session = _live_session()
+    console.print_json(data=session.resume())
+
+
+@live_grp.command("flatten")
+@click.option("--reason", default="manual CLI flatten")
+def live_flatten_cmd(reason: str) -> None:
+    """Cancel working orders + reduce-only close. Halt new entries. No withdraw."""
+    session = _live_session()
+    console.print_json(data=session.flatten(reason))
 
 
 def main() -> None:
