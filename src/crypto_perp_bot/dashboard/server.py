@@ -370,10 +370,10 @@ function money(n){
 }
 function cls(n){ return n>0?'good':(n<0?'bad':''); }
 function sideLabel(s){
-  s=(s||'').toLowerCase();
-  if(s==='long') return 'Buy';
-  if(s==='short') return 'Sell';
-  return s||'—';
+  s=String(s==null?'':s).toLowerCase().trim();
+  if(s==='1'||s==='4'||s==='buy'||s==='long'||s==='open_long'||s==='openlong'||s==='close_long'||s==='closelong') return 'Buy';
+  if(s==='2'||s==='3'||s==='sell'||s==='short'||s==='open_short'||s==='openshort'||s==='close_short'||s==='closeshort') return 'Sell';
+  return '—';
 }
 function drawCurve(pts){
   const c=document.getElementById('curve');
@@ -760,10 +760,10 @@ function money(n){
 }
 function cls(n){ return n>0?'good':(n<0?'bad':''); }
 function sideLabel(s){
-  s=(s||'').toLowerCase();
-  if(s==='long') return 'Buy';
-  if(s==='short') return 'Sell';
-  return s||'—';
+  s=String(s==null?'':s).toLowerCase().trim();
+  if(s==='1'||s==='4'||s==='buy'||s==='long'||s==='open_long'||s==='openlong'||s==='close_long'||s==='closelong') return 'Buy';
+  if(s==='2'||s==='3'||s==='sell'||s==='short'||s==='open_short'||s==='openshort'||s==='close_short'||s==='closeshort') return 'Sell';
+  return '—';
 }
 function humanStatus(d){
   if(d.paused) return 'Paused';
@@ -874,7 +874,7 @@ function render(d){
   else box.innerHTML = opens.map(o=>{
     const up=Number(o.upnl||0);
     const sym=o.symbol||'';
-    return `<div class="openRow clickable" data-kind="open" data-symbol="${sym}" role="button" tabindex="0">
+    return `<div class="openRow clickable" data-kind="open" data-symbol="${sym}" data-side="${o.side||''}" role="button" tabindex="0">
       <strong>${sym}</strong> · ${sideLabel(o.side)} · tap for chart<br/>
       Open profit: <span class="${cls(up)}">$${money(up)}</span>
       <button type="button" class="ghost exitOne" data-sym="${sym}" style="margin-left:10px;padding:8px 10px;font-size:13px">Exit this trade</button>
@@ -884,8 +884,8 @@ function render(d){
     btn.onclick=(ev)=>{ ev.stopPropagation(); flattenOne(btn.getAttribute('data-sym')); };
   });
   box.querySelectorAll('.clickable').forEach(el=>{
-    el.onclick=()=>openChart({kind:'open', symbol:el.getAttribute('data-symbol')});
-    el.onkeydown=(ev)=>{ if(ev.key==='Enter'||ev.key===' '){ ev.preventDefault(); openChart({kind:'open', symbol:el.getAttribute('data-symbol')}); } };
+    el.onclick=()=>openChart({kind:'open', symbol:el.getAttribute('data-symbol'), side:el.getAttribute('data-side')});
+    el.onkeydown=(ev)=>{ if(ev.key==='Enter'||ev.key===' '){ ev.preventDefault(); openChart({kind:'open', symbol:el.getAttribute('data-symbol'), side:el.getAttribute('data-side')}); } };
   });
 
   const fills=d.recent_fills||[];
@@ -903,7 +903,7 @@ function render(d){
       const pnl=Number(f.pnl||0);
       const when=(f.closed_at||'').replace('T',' ').slice(0,16);
       const id=f.id!=null?String(f.id):'';
-      return `<tr class="clickable" data-kind="closed" data-symbol="${f.symbol||''}" data-id="${id}" data-closed="${f.closed_at||''}" data-opened="${f.opened_at||''}" data-entry="${f.entry??''}" data-exit="${f.exit??''}">
+      return `<tr class="clickable" data-kind="closed" data-symbol="${f.symbol||''}" data-id="${id}" data-side="${f.side||''}" data-closed="${f.closed_at||''}" data-opened="${f.opened_at||''}" data-entry="${f.entry??''}" data-exit="${f.exit??''}">
         <td>${when||'—'}</td><td>${f.symbol||''}</td><td>${sideLabel(f.side)}</td>
         <td class="${cls(pnl)}">$${money(pnl)}</td></tr>`;
     }).join('');
@@ -912,6 +912,7 @@ function render(d){
         kind:'closed',
         symbol:el.getAttribute('data-symbol'),
         id:el.getAttribute('data-id'),
+        side:el.getAttribute('data-side'),
         closed_at:el.getAttribute('data-closed'),
         opened_at:el.getAttribute('data-opened'),
         entry:el.getAttribute('data-entry'),
@@ -930,9 +931,19 @@ let candleSeries=null;
 let entryLine=null;
 let exitLine=null;
 let nowLine=null;
+let chartViewKey=null;
+let lastChartFetchAt=0;
+const CHART_REFRESH_MS=60000;
+
+function chartKey(spec){
+  if(!spec) return '';
+  return [spec.kind||'', spec.symbol||'', spec.id||'', spec.closed_at||''].join('|');
+}
 
 function closeChart(){
   chartWant=null;
+  chartViewKey=null;
+  lastChartFetchAt=0;
   document.getElementById('chartModal').classList.remove('show');
 }
 function showChartExit(canExit){
@@ -942,13 +953,18 @@ function showChartExit(canExit){
   hint.textContent = canExit ? 'Closes this live trade only' : 'Already closed';
 }
 function openChart(spec){
+  const switched = chartKey(chartWant) !== chartKey(spec);
   chartWant=spec;
+  if(switched){
+    chartViewKey=null;
+    lastChartFetchAt=0;
+  }
   document.getElementById('chartModal').classList.add('show');
-  document.getElementById('chartTitle').textContent = (spec.symbol||'')+' chart';
+  document.getElementById('chartTitle').textContent = (spec.symbol||'')+' · '+sideLabel(spec.side);
   document.getElementById('chartPnl').textContent = 'Loading…';
   document.getElementById('chartMeta').textContent = 'Live trade';
   showChartExit((spec.kind||'')==='open');
-  refreshChart();
+  refreshChart({force:true});
 }
 function drawCanvasCandles(j){
   const box=document.getElementById('chartBox');
@@ -960,7 +976,12 @@ function drawCanvasCandles(j){
   const w=box.clientWidth||640, h=320;
   c.width=w*dpr; c.height=h*dpr; c.style.width=w+'px'; c.style.height=h+'px';
   const ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
-  const rows=j.candles||[];
+  let rows=j.candles||[];
+  const vf=Number(j.visible_from), vt=Number(j.visible_to);
+  if(vf>0 && vt>vf){
+    const cut=rows.filter(r=>r.time>=vf && r.time<=vt);
+    if(cut.length) rows=cut;
+  }
   ctx.clearRect(0,0,w,h);
   if(!rows.length){
     ctx.fillStyle='#9aa8c0'; ctx.font='14px sans-serif';
@@ -1010,12 +1031,28 @@ function drawCanvasCandles(j){
     ctx.beginPath(); ctx.arc(x,y,3.2,0,Math.PI*2); ctx.fill();
   });
 }
-function paintChart(j){
+function applyChartTimeRange(j, resetView, keepRange){
+  if(!chartApi) return;
+  const ts=chartApi.timeScale();
+  if(!resetView && keepRange && keepRange.from!=null && keepRange.to!=null){
+    ts.setVisibleRange(keepRange);
+    return;
+  }
+  const from=Number(j.visible_from), to=Number(j.visible_to);
+  if(from>0 && to>from){
+    ts.setVisibleRange({from:from, to:to});
+  } else {
+    ts.fitContent();
+  }
+  if(chartWant) chartViewKey=chartKey(chartWant);
+}
+function paintChart(j, resetView){
   const box=document.getElementById('chartBox');
   const data=(j.candles||[]).map(r=>({
     time: r.time, open:r.open, high:r.high, low:r.low, close:r.close
   }));
   if(window.LightweightCharts && box){
+    const keepRange = (!resetView && chartApi) ? chartApi.timeScale().getVisibleRange() : null;
     if(!chartApi){
       box.innerHTML='';
       chartApi=LightweightCharts.createChart(box,{
@@ -1069,7 +1106,7 @@ function paintChart(j){
         }
       });
     }
-    chartApi.timeScale().fitContent();
+    applyChartTimeRange(j, resetView, keepRange);
   } else {
     chartApi=null; candleSeries=null; entryLine=null; exitLine=null; nowLine=null;
     drawCanvasCandles(j);
@@ -1090,8 +1127,13 @@ function fillChartHeader(j){
   document.getElementById('chartSource').textContent = j.source_label||'Public 5-minute candles';
   showChartExit(open);
 }
-async function refreshChart(){
+async function refreshChart(opts){
   if(!chartWant) return;
+  const force=!!(opts&&opts.force);
+  const now=Date.now();
+  if(!force && lastChartFetchAt && (now-lastChartFetchAt)<CHART_REFRESH_MS) return;
+  lastChartFetchAt=now;
+  const resetView = chartViewKey !== chartKey(chartWant);
   const q=new URLSearchParams();
   q.set('kind', chartWant.kind||'open');
   if(chartWant.symbol) q.set('symbol', chartWant.symbol);
@@ -1108,7 +1150,7 @@ async function refreshChart(){
       return;
     }
     fillChartHeader(j);
-    paintChart(j);
+    paintChart(j, resetView);
   }catch(e){
     document.getElementById('chartPnl').textContent = 'Chart waiting for server…';
   }
@@ -1136,6 +1178,7 @@ async function exitFromChart(){
     chartWant={kind:'closed', symbol:spec.symbol};
     showChartExit(false);
     await tick();
+    refreshChart({force:true});
   }finally{
     btn.disabled=false;
   }
@@ -1144,7 +1187,6 @@ document.getElementById('chartExit').onclick = exitFromChart;
 async function tick(){
   try{
     const r=await fetch(withTok('/api/snapshot')); render(await r.json());
-    if(chartWant) refreshChart();
   }catch(e){ document.getElementById('msg').textContent='Waiting for server…'; }
 }
 const _tok = new URLSearchParams(location.search).get('token')||'';
@@ -1187,6 +1229,7 @@ async function flattenOne(sym){
   tick();
 }
 tick(); setInterval(tick, 2000);
+setInterval(function(){ if(chartWant) refreshChart(); }, CHART_REFRESH_MS);
 </script>
 </body>
 </html>

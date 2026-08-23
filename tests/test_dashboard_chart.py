@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from urllib.parse import urlencode
@@ -11,14 +12,18 @@ from urllib.parse import urlencode
 import pytest
 
 from crypto_perp_bot.dashboard.chart import (
+    VISIBLE_MAX_SEC,
+    VISIBLE_MIN_SEC,
     _floor_ts,
     build_chart_payload,
     build_live_chart_payload,
     build_synthetic_candles,
     fetch_public_klines,
+    normalize_side,
     parse_chart_query,
     resolve_klines_for_trade,
     source_label,
+    trade_visible_range,
 )
 from crypto_perp_bot.dashboard.server import _Handler, _LIVE_ONLY_HTML
 from crypto_perp_bot.models import Position, PositionLeg, Side
@@ -100,6 +105,39 @@ def test_live_only_html_has_approved_chart_ux():
     assert "create_order" not in html
     assert "can_enter" not in html
     assert "ccxt" not in html
+    assert "CHART_REFRESH_MS=60000" in html
+    assert "setVisibleRange" in html
+    assert "visible_from" in html
+    assert "s==='1'||s==='4'" in html
+    assert html.count("if(chartWant) refreshChart") == 1
+    assert "setInterval(function(){ if(chartWant) refreshChart(); }, CHART_REFRESH_MS)" in html
+    live_tick = html.split("document.getElementById('chartExit')")[-1]
+    tick_body = live_tick.split("async function tick()")[1].split("const _tok")[0]
+    assert "refreshChart" not in tick_body
+
+
+def test_normalize_side_maps_mexc_codes():
+    assert normalize_side("4") == "long"
+    assert normalize_side(4) == "long"
+    assert normalize_side("1") == "long"
+    assert normalize_side("2") == "short"
+    assert normalize_side("3") == "short"
+    assert normalize_side("buy") == "long"
+    assert normalize_side("SELL") == "short"
+    assert normalize_side("long") == "long"
+    assert normalize_side("short") == "short"
+
+
+def test_visible_range_is_about_one_day_around_short_trade():
+    opened = datetime(2026, 8, 20, 10, tzinfo=timezone.utc)
+    closed = datetime(2026, 8, 20, 12, tzinfo=timezone.utc)
+    now = datetime(2026, 8, 23, 15, tzinfo=timezone.utc)
+    lo, hi = trade_visible_range(opened, closed, now)
+    span = hi - lo
+    assert VISIBLE_MIN_SEC <= span <= VISIBLE_MAX_SEC
+    assert lo < int(opened.timestamp())
+    assert hi > int(closed.timestamp())
+    assert hi < int(now.timestamp()) - 86400
 
 
 def test_synthetic_candles_hit_entry_and_finish():
@@ -168,8 +206,41 @@ def test_live_closed_chart_has_entry_and_exit_markers():
     assert payload["source"] == "synthetic_fallback_live"
     assert "live" in payload["source_label"].lower()
     assert "paper" not in payload["source_label"].lower()
+    assert payload["interval"] == "5m"
+    assert payload["visible_from"] < payload["markers"][0]["time"]
+    assert payload["visible_to"] > payload["exit_time"]
+    span = payload["visible_to"] - payload["visible_from"]
+    assert VISIBLE_MIN_SEC <= span <= VISIBLE_MAX_SEC
+    candle_span = payload["candles"][-1]["time"] - payload["candles"][0]["time"]
+    assert candle_span >= VISIBLE_MIN_SEC - 2 * 300
     exit_bar = next(r for r in payload["candles"] if r["time"] == payload["exit_time"])
     assert exit_bar["low"] <= payload["exit"] <= exit_bar["high"]
+
+
+def test_live_chart_maps_mexc_side_four_to_long():
+    payload = build_live_chart_payload(
+        open_trades=[],
+        recent_fills=[
+            {
+                "id": "mexc-4",
+                "symbol": "BTCUSDT",
+                "side": "4",
+                "entry": 100_000.0,
+                "exit": 100_400.0,
+                "pnl": 1.2,
+                "size": 0.01,
+                "opened_at": "2026-08-21T10:00:00+00:00",
+                "closed_at": "2026-08-21T11:00:00+00:00",
+            }
+        ],
+        symbol="BTCUSDT",
+        kind="closed",
+        trade_id="mexc-4",
+        public_fetch=_fail_public,
+    )
+    assert payload.get("error") is None
+    assert payload["side"] == "long"
+    assert payload["interval"] == "5m"
 
 
 def test_live_open_chart_entry_only():

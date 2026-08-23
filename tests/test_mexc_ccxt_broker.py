@@ -241,6 +241,54 @@ def test_recent_fills_pair_entry_and_exit():
     assert "2026-08-23T12:00" in row["closed_at"]
 
 
+def test_recent_fills_pair_mexc_numeric_sides():
+    ex = FakeExchange()
+    ex.trades = [
+        {
+            "id": "ex-4",
+            "symbol": "BTC/USDT:USDT",
+            "side": "4",
+            "price": 101_000.0,
+            "amount": 0.01,
+            "datetime": "2026-08-23T12:00:00.000Z",
+            "info": {"profit": "9.0"},
+        },
+        {
+            "id": "en-1",
+            "symbol": "BTC/USDT:USDT",
+            "side": "1",
+            "price": 100_000.0,
+            "amount": 0.01,
+            "datetime": "2026-08-23T11:00:00.000Z",
+        },
+    ]
+    br = MexcCcxtBroker(api_key="k", secret="s", dry_run=True, exchange=ex)
+    fills = br.recent_fills_for_ui()
+    assert len(fills) == 1
+    assert fills[0]["side"] == "long"
+    assert fills[0]["entry"] == 100_000.0
+    assert fills[0]["exit"] == 101_000.0
+    assert fills[0]["id"] == "ex-4"
+
+
+def test_single_fill_mexc_side_four_is_long():
+    ex = FakeExchange()
+    ex.trades = [
+        {
+            "id": "only-4",
+            "symbol": "BTC/USDT:USDT",
+            "side": "4",
+            "price": 100_500.0,
+            "amount": 0.01,
+            "datetime": "2026-08-23T12:00:00.000Z",
+        }
+    ]
+    br = MexcCcxtBroker(api_key="k", secret="s", dry_run=True, exchange=ex)
+    fills = br.recent_fills_for_ui()
+    assert fills[0]["side"] == "long"
+    assert fills[0]["id"] == "only-4"
+
+
 def test_fetch_balance_does_not_invent_topup():
     ex = FakeExchange()
     ex.balance = {"USDT": {"free": 76.12, "used": 0.0, "total": 76.12}}

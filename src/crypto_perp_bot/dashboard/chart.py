@@ -21,6 +21,18 @@ MIN_PUBLIC_BARS = 8
 # If the paper entry is this far from the public range, the chart would hide
 # the trade — fall back to candles drawn around the paper fill.
 ALIGN_PAD = 0.18
+# Default phone view: about 1.0–1.5 days around entry→exit, not the full series.
+VISIBLE_MIN_SEC = 86400
+VISIBLE_MAX_SEC = int(1.5 * 86400)
+VISIBLE_SIDE_PAD_SEC = 3 * 3600
+
+# MEXC contract order side: 1 open long, 2 close short, 3 open short, 4 close long.
+_SIDE_LONG = frozenset(
+    {"1", "4", "buy", "long", "open_long", "openlong", "close_long", "closelong"}
+)
+_SIDE_SHORT = frozenset(
+    {"2", "3", "sell", "short", "open_short", "openshort", "close_short", "closeshort"}
+)
 
 SOURCE_LABELS = {
     "mexc_contract": "Public MEXC contract 5-minute candles",
@@ -62,6 +74,38 @@ def _parse_ts(value: Any) -> Optional[datetime]:
 
 def _floor_ts(ts: int, interval: int = INTERVAL_SEC) -> int:
     return int(ts) - (int(ts) % int(interval))
+
+
+def normalize_side(side: Any) -> str:
+    """Map MEXC 1/2/3/4 and buy/sell/long/short to long (Buy) or short (Sell)."""
+    s = str(side if side is not None else "").strip().lower()
+    if s in _SIDE_LONG:
+        return "long"
+    if s in _SIDE_SHORT:
+        return "short"
+    return "long"
+
+
+def trade_visible_range(
+    opened: Optional[datetime],
+    closed: Optional[datetime],
+    now: Optional[datetime] = None,
+) -> tuple[int, int]:
+    """Unix seconds for a ~1.0–1.5 day window around entry→exit (or open→now)."""
+    now = now or _utcnow()
+    t0 = opened or (closed - timedelta(hours=2) if closed else now - timedelta(hours=6))
+    t1 = closed or now
+    if t1 < t0:
+        t0, t1 = t1, t0
+    span = max((t1 - t0).total_seconds(), float(INTERVAL_SEC))
+    if span + 2 * VISIBLE_SIDE_PAD_SEC <= VISIBLE_MAX_SEC:
+        target = max(VISIBLE_MIN_SEC, min(VISIBLE_MAX_SEC, span + 12 * 3600))
+        extra = max(target - span, 2 * VISIBLE_SIDE_PAD_SEC)
+    else:
+        extra = 2 * VISIBLE_SIDE_PAD_SEC
+    before = extra * 0.5
+    after = extra * 0.5
+    return int(t0.timestamp() - before), int(t1.timestamp() + after)
 
 
 def source_label(source: str) -> str:
@@ -117,9 +161,11 @@ def _prices_align(rows: list[dict[str, Any]], *prices: float) -> bool:
     return all(lo <= p <= hi for p in wanted)
 
 
-def fetch_public_klines(symbol: str, *, days: float = 2.0) -> tuple[list[dict[str, Any]], str]:
+def fetch_public_klines(
+    symbol: str, *, days: float = 2.0, end_ts: int | None = None
+) -> tuple[list[dict[str, Any]], str]:
     """Same venues / URL shapes as ``market_data.historical``, short window for the UI."""
-    return _fetch_public_klines_fast(symbol, days=float(days))
+    return _fetch_public_klines_fast(symbol, days=float(days), end_ts=end_ts)
 
 
 def _http_get_json_once(url: str, *, timeout: float = 8.0) -> Any:
@@ -146,11 +192,22 @@ def _symbol_mexc(symbol: str) -> str:
     return s
 
 
-def _fetch_public_klines_fast(symbol: str, *, days: float) -> tuple[list[dict[str, Any]], str]:
+def _call_public_fetch(
+    public_fetch, symbol: str, *, days: float, end_ts: int
+) -> tuple[list[dict[str, Any]], str]:
+    try:
+        return public_fetch(symbol, days=days, end_ts=end_ts)
+    except TypeError:
+        return public_fetch(symbol, days=days)
+
+
+def _fetch_public_klines_fast(
+    symbol: str, *, days: float, end_ts: int | None = None
+) -> tuple[list[dict[str, Any]], str]:
     """One page each: MEXC contract → Binance USDT-M → OKX swap (same as market_data)."""
     import urllib.parse
 
-    end = int(_utcnow().timestamp())
+    end = int(end_ts) if end_ts else int(_utcnow().timestamp())
     start = int(end - max(float(days), 0.5) * 86400)
     errors: list[str] = []
 
@@ -353,10 +410,9 @@ def build_synthetic_candles(
 
 
 def _window_days(opened: Optional[datetime], closed: Optional[datetime], now: datetime) -> float:
-    t0 = opened or (closed - timedelta(hours=8) if closed else now - timedelta(days=1))
-    t1 = now if closed is None else max(closed, now)
-    span = max((t1 - t0).total_seconds() / 86400.0, 0.25)
-    return min(7.0, max(1.5, span + 0.75))
+    vis_from, vis_to = trade_visible_range(opened, closed, now)
+    span = max((vis_to - vis_from) / 86400.0, 0.5)
+    return min(7.0, max(2.0, span + 0.5))
 
 
 def resolve_klines_for_trade(
@@ -376,10 +432,14 @@ def resolve_klines_for_trade(
     opened = opened_at or (closed_at - timedelta(hours=3) if closed_at else now - timedelta(hours=6))
     finish = closed_at or now
     days = _window_days(opened, closed_at, now)
+    vis_from, vis_to = trade_visible_range(opened, closed_at, now)
+    end_ts = vis_to + INTERVAL_SEC * 6
+    if closed_at is None:
+        end_ts = max(end_ts, int(now.timestamp()))
     notes: list[str] = []
 
     try:
-        rows, source = public_fetch(symbol, days=days)
+        rows, source = _call_public_fetch(public_fetch, symbol, days=days, end_ts=end_ts)
         if _prices_align(rows, entry, end_price):
             return rows, source
         notes.append("public_prices_far_from_entry")
@@ -392,8 +452,8 @@ def resolve_klines_for_trade(
         if _prices_align(rows, entry, end_price):
             return rows, "bundled_sample" if source == "mexc_contract" else source
 
-    start_ts = _floor_ts(int((opened - timedelta(hours=4)).timestamp()))
-    end_ts = _floor_ts(int((finish + timedelta(minutes=20)).timestamp()))
+    start_ts = _floor_ts(min(int((opened - timedelta(hours=4)).timestamp()), vis_from))
+    end_ts = _floor_ts(max(int((finish + timedelta(minutes=20)).timestamp()), vis_to))
     entry_ts = _floor_ts(int(opened.timestamp()))
     exit_ts = _floor_ts(int(closed_at.timestamp())) if closed_at is not None else None
     rows = build_synthetic_candles(
@@ -478,7 +538,7 @@ def build_chart_payload(
         trade = resolve_open_trade(bot, symbol)
         if not trade:
             return {"error": "No open paper trade for that coin.", "paper": True, "symbol": symbol}
-        side = str(trade.get("side") or "long").lower()
+        side = normalize_side(trade.get("side"))
         entry = float(trade.get("entry") or 0.0)
         size = float(trade.get("size") or 0.0)
         current = float(trade.get("mark") or entry)
@@ -503,7 +563,7 @@ def build_chart_payload(
         if not trade:
             return {"error": "No recent paper fill to chart.", "paper": True, "symbol": symbol}
         symbol = str(trade.get("symbol") or symbol).upper()
-        side = str(trade.get("side") or "long").lower()
+        side = normalize_side(trade.get("side"))
         entry = float(trade.get("entry") or 0.0)
         exit_px = float(trade.get("exit") or entry)
         current = exit_px
@@ -566,6 +626,7 @@ def build_chart_payload(
             }
         )
         exit_line = round(float(exit_px), 6)
+    vis_from, vis_to = trade_visible_range(opened, closed)
     payload = {
         "paper": True,
         "live_locked": True,
@@ -589,6 +650,8 @@ def build_chart_payload(
         "current_line": round(float(now_price), 6),
         "exit_time": exit_time,
         "trade_id": trade.get("id") if kind == "closed" else trade.get("position_id"),
+        "visible_from": vis_from,
+        "visible_to": vis_to,
     }
     return payload
 
@@ -711,6 +774,7 @@ def _overlay_payload(
             }
         )
         exit_line = round(float(exit_px), 6)
+    vis_from, vis_to = trade_visible_range(opened, closed)
     return {
         "paper": not live,
         "live_only": live,
@@ -735,6 +799,8 @@ def _overlay_payload(
         "current_line": round(float(now_price), 6),
         "exit_time": exit_time,
         "trade_id": trade_id,
+        "visible_from": vis_from,
+        "visible_to": vis_to,
     }
 
 
@@ -768,7 +834,7 @@ def build_live_chart_payload(
         trade = resolve_live_open(opens, symbol)
         if not trade:
             return {"error": "No open live trade for that coin.", "paper": False, "live_only": True, "symbol": symbol}
-        side = str(trade.get("side") or "long").lower()
+        side = normalize_side(trade.get("side"))
         entry_px = float(trade.get("entry") or 0.0)
         size = float(trade.get("size") or 0.0)
         current = float(trade.get("mark") or entry_px)
@@ -796,11 +862,7 @@ def build_live_chart_payload(
         if not trade:
             return {"error": "No recent live fill to chart.", "paper": False, "live_only": True, "symbol": symbol}
         symbol = str(trade.get("symbol") or symbol).upper()
-        side = str(trade.get("side") or "long").lower()
-        if side in ("buy",):
-            side = "long"
-        elif side in ("sell",):
-            side = "short"
+        side = normalize_side(trade.get("side"))
         entry_px = float(
             trade.get("entry")
             if trade.get("entry") not in (None, "")
