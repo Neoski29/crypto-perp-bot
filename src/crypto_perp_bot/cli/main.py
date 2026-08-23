@@ -438,7 +438,7 @@ def _live_session(
 @click.option(
     "--live-orders",
     is_flag=True,
-    help="Allow ccxt create_order when the full-2% gate passes (Mac + keys only)",
+    help="Allow ccxt create_order when the full-2% gate passes (VPS or Mac + keys)",
 )
 @click.option(
     "--allow-smoke-1-contract",
@@ -504,7 +504,7 @@ def live_start_cmd(
             live_session=session,
         )
         return
-    console.print("Always-on loop running. Ctrl+C to stop. See docs/H8b-LIVE-MAC.md")
+    console.print("Always-on loop running. Ctrl+C to stop. See docs/always-on-vps.md")
     try:
         while session.loop_running or session.want_running:
             session._stop.wait(2.0)

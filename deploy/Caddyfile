@@ -1,0 +1,17 @@
+# Reverse-proxy the H8b dashboard. Domain + ACME email come from compose env.
+# No secrets here. Dashboard token stays in the app (.env DASHBOARD_TOKEN).
+
+{
+	email {$CADDY_EMAIL}
+}
+
+{$H8B_DOMAIN} {
+	encode gzip
+	reverse_proxy h8b:8787
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+}

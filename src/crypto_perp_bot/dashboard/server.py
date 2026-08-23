@@ -14,7 +14,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlparse
 
-from crypto_perp_bot.dashboard.lan import configured_token, dashboard_urls, token_ok
+from crypto_perp_bot.dashboard.lan import (
+    assert_dashboard_token,
+    configured_token,
+    dashboard_urls,
+    is_public_probe,
+    token_ok,
+)
 from crypto_perp_bot.paper_live import H8bPaperSession, get_session
 
 _INCLUDE_LIVE = False
@@ -279,7 +285,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     <div class="hint" id="liveMsg">create_order gated. Phone: same Wi‑Fi as the Mac. No smoke 1-contract from this UI.</div>
   </div>
 
-  <footer>Paper fills + live watch on your Mac · withdraw never · cloud has no keys</footer>
+  <footer>H8b live · token on the URL · withdraw never · cloud has no keys</footer>
 </div>
 <script>
 function money(n){
@@ -503,10 +509,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if is_public_probe(self.path) or path == "/healthz":
+            raw = json.dumps({"ok": True, "service": "h8b"}).encode("utf-8")
+            self._send(200, raw, "application/json")
+            return
         if not token_ok(self.path, dict(self.headers)):
             self._send(401, b'{"error":"dashboard token required"}', "application/json")
             return
-        path = urlparse(self.path).path
         if path in ("/", "/index.html"):
             self._send(200, _INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
             return
@@ -594,6 +604,7 @@ def run_dashboard(
         _INCLUDE_LIVE = True
     if not include_live:
         os.environ.setdefault("EXECUTION_MODE", "paper")
+    assert_dashboard_token()
     session = get_session()
     if session.want_running:
         session.start()
@@ -608,12 +619,14 @@ def run_dashboard(
     httpd = ThreadingHTTPServer((host, port), _Handler)
     token = configured_token()
     urls = dashboard_urls(host, port, token)
-    print(f"Open on this Mac: {urls[0]}")
-    if host in ("0.0.0.0", "::") or len(urls) > 1:
-        print("Phone (same Wi‑Fi as the Mac):")
-        for u in urls[1:] or urls:
+    public = [u for u in urls if not u.startswith("http://127.0.0.1")]
+    print(f"Open locally: {urls[0]}")
+    if public:
+        print("Phone / VPS public URL (bookmark with token):")
+        for u in public:
             print(f"  {u}")
-        print("Mac firewall: allow incoming TCP on port %s for python." % port)
+        if host in ("0.0.0.0", "::"):
+            print("Firewall: allow only Caddy/Tunnel in. Do not publish 8787 to the world.")
     print("H8b · paper + live watch · equity floor $1000 · withdraw never · Ctrl+C to stop")
     if open_browser:
         threading.Timer(0.35, partial(webbrowser.open, urls[0])).start()

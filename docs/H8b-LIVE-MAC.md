@@ -1,4 +1,6 @@
-# H8b live — Pedro overnight on Mac
+# H8b live — Pedro overnight on Mac (fallback)
+
+**Preferred always-on** is a VPS: [always-on-vps.md](always-on-vps.md) (DigitalOcean Toronto / Hetzner / Fly + Docker + Caddy or Cloudflare Tunnel). Use this Mac path when the VPS is not ready. **Do not** run Mac `--live-orders` and the VPS stack at the same time.
 
 Always-on **H8b `signal_15m_maker`** under [LIVE CAPS](H8b-LIVE-CAPS.md).
 Cloud does **not** place orders (no keys there).

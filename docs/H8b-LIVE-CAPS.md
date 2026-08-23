@@ -48,6 +48,9 @@ margin   = notional / min(leverage, 3)
 - **Max 1 / UTC day** — second live entry refused.
 - **Lev cap 3×** — `create_order` raises if requested leverage &gt; 3.
 
-## Cloud vs Mac
+## Cloud vs VPS vs Mac
 
-Cloud agents have **no MEXC secrets**. This repo ships code only. `MexcCcxtBroker` stays dry-run / blocked without keys. Pedro runs overnight on the Mac (see `docs/H8b-LIVE-MAC.md`).
+Cloud agents have **no MEXC secrets**. This repo ships code only. `MexcCcxtBroker` stays dry-run / blocked without keys.
+
+- **VPS (preferred always-on):** Docker + Caddy or Cloudflare Tunnel, `DASHBOARD_TOKEN` required. See `docs/always-on-vps.md`.
+- **Mac (fallback):** `caffeinate` overnight if the VPS is down. See `docs/H8b-LIVE-MAC.md`. One live `create_order` process only.
