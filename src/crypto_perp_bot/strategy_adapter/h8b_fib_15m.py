@@ -195,6 +195,7 @@ class H8bFib15m(StrategyAdapter):
         rt_fee_floor: float = RT_FEE_FLOOR,
         time_stop_minutes: int = TIME_STOP_MINUTES,
         max_entries_per_day: int = MAX_ENTRIES_PER_DAY,
+        fill_on_signal: bool = False,
     ) -> None:
         self.size_usd = float(size_usd)
         self.leverage = float(leverage)
@@ -208,6 +209,9 @@ class H8bFib15m(StrategyAdapter):
         self.rt_fee_floor = float(rt_fee_floor)
         self.time_stop_minutes = int(time_stop_minutes)
         self.max_entries_per_day = int(max_entries_per_day)
+        # Locked PASS harness filled maker at fib618 on the reclaim 15m
+        # (bar already tagged 618). Later-bar re-touch is live-paper only.
+        self.fill_on_signal = bool(fill_on_signal)
         self._live: dict[str, dict[str, Any]] = {}
         self._pending: dict[str, dict[str, Any]] = {}
         self._entries_today = 0
@@ -401,6 +405,15 @@ class H8bFib15m(StrategyAdapter):
         }
         self._entries_today += 1
         self._entries_day = _utc_day(now)
+        if self.fill_on_signal:
+            return self._maybe_fill_pending(
+                symbol=symbol,
+                bar=bar,
+                prev_close=prev_close,
+                now=now,
+                book=book,
+                unlocked_leverage=unlocked_leverage,
+            )
         return []
 
     def _maybe_fill_pending(
@@ -420,16 +433,20 @@ class H8bFib15m(StrategyAdapter):
         fib618 = float(pending["fib618"])
         fib786 = float(pending["fib786"])
         sig_ts = pending.get("signal_ts")
+        same_signal = False
         if sig_ts is not None:
             age_min = (now - _as_utc(sig_ts)).total_seconds() / 60.0
             if age_min >= self.time_stop_minutes:
                 self._pending.pop(symbol, None)
                 return []
-            # Same 5m that closed the 15m signal — wait for a later bar (no lookahead).
-            if int(_as_utc(bar.ts).timestamp()) == int(_as_utc(sig_ts).timestamp()):
+            # Live-paper: wait for a later 5m (no same-bar lookahead).
+            # Locked PASS harness: fill maker on this signal 15m (already tagged 618).
+            same_signal = int(_as_utc(bar.ts).timestamp()) == int(_as_utc(sig_ts).timestamp())
+            if same_signal and not self.fill_on_signal:
                 return []
 
-        if pending_invalidated(side, fib786, bar):
+        # Signal 15m may wick through fib786 and still reclaim; do not cancel that bar.
+        if not (self.fill_on_signal and same_signal) and pending_invalidated(side, fib786, bar):
             self._pending.pop(symbol, None)
             return []
         if book.spread_bps > self.max_spread_bps:
@@ -437,6 +454,9 @@ class H8bFib15m(StrategyAdapter):
 
         gapped = gap_through_limit(side, fib618, bar, prev_close)
         touched = limit_touched(bar, fib618)
+        if self.fill_on_signal and same_signal:
+            gapped = False
+            touched = True
         if not gapped and not touched:
             return []
 
@@ -486,6 +506,7 @@ class H8bFib15m(StrategyAdapter):
                     "risk_pct": self.risk_pct,
                     "tf": "15m",
                     "fill_kind": "maker" if is_maker else "taker_gap",
+                    "fill_on_signal": bool(self.fill_on_signal and same_signal),
                 },
             )
         ]

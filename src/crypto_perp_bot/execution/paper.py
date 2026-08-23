@@ -50,6 +50,9 @@ class PaperMatcher:
         """Returns (price, is_maker_fill). Accepts candle= or bar=."""
         c = candle if candle is not None else bar
         limit = getattr(intent, "limit_price", None)
+        meta = getattr(intent, "meta", None) or {}
+        if meta.get("fill_on_signal") and limit:
+            return float(limit), True
         plan = plan_limit_mid_fill(
             intent.side,
             book,

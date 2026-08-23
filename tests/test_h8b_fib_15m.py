@@ -146,6 +146,21 @@ def test_signal_then_later_maker_fill_no_lookahead():
     assert "BTCUSDT" not in strat._pending
 
 
+def test_fill_on_signal_maker_open_on_reclaim():
+    hist, entry, stop = _long_setup_bars()
+    strat = H8bFib15m(fill_on_signal=True)
+    book = _book(entry + 0.4, ts=hist[-1].ts)
+    intents = strat.on_bar("BTCUSDT", hist, book, clock=hist[-1].ts)
+    assert len(intents) == 1
+    intent = intents[0]
+    assert intent.action == IntentAction.OPEN
+    assert intent.is_maker is True
+    assert intent.limit_price == pytest.approx(entry, rel=1e-9)
+    assert intent.stop_price == pytest.approx(stop, rel=1e-6)
+    assert intent.meta.get("fill_on_signal") is True
+    assert "BTCUSDT" not in strat._pending
+
+
 def test_eth_ignored_and_one_entry_per_day():
     hist, entry, _stop = _long_setup_bars()
     strat = H8bFib15m()

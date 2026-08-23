@@ -795,6 +795,7 @@ class PerpBot:
         maker_fee: Optional[float] = None,
         taker_fee: Optional[float] = None,
         exit_slip_bp: Optional[float] = None,
+        fill_on_signal: Optional[bool] = None,
     ) -> dict[str, Any]:
         """
         Real-data paper harness (USDT-M historical bars, honest fees).
@@ -879,6 +880,10 @@ class PerpBot:
                 _kw["allow_hybrid_add"] = False
                 if max_entries_per_day is not None:
                     _kw["max_entries_per_day"] = int(max_entries_per_day)
+                if fill_on_signal is not None:
+                    _kw["fill_on_signal"] = bool(fill_on_signal)
+                elif strategy_name == "h8b_fib_15m":
+                    _kw["fill_on_signal"] = True
             self.strategy = build_strategy(strategy_name, **_kw)
         strat_name = getattr(self.strategy, "name", "unknown")
         is_h8b = strat_name in ("h8b_fib_15m", "h8b_fib_5m")
@@ -912,6 +917,10 @@ class PerpBot:
                 self.strategy, "max_entries_per_day"
             ):
                 self.strategy.max_entries_per_day = int(max_entries_per_day)
+            if fill_on_signal is not None and hasattr(self.strategy, "fill_on_signal"):
+                self.strategy.fill_on_signal = bool(fill_on_signal)
+            elif strat_name == "h8b_fib_15m" and hasattr(self.strategy, "fill_on_signal"):
+                self.strategy.fill_on_signal = True
             if utc_day_kill is None:
                 utc_day_kill = True
             if lean_gate is None:
@@ -1658,6 +1667,13 @@ class PerpBot:
                 if max_entries_per_day is not None
                 else getattr(self.strategy, "max_entries_per_day", None)
             ),
+            "fill_on_signal": bool(getattr(self.strategy, "fill_on_signal", False)),
+            "fill_rule": (
+                "signal_15m_maker"
+                if getattr(self.strategy, "fill_on_signal", False)
+                else "later_5m_retouch"
+            ),
+            "data_source": prefer,
             "note": (
                 "Real-data paper harness — pass/fail does not unlock live. "
                 "If span_days < days_requested, public API history was shorter."

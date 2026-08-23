@@ -144,6 +144,7 @@ def build_strategy(name: str, **kwargs):
             "size_usd",
             "risk_pct",
             "max_entries_per_day",
+            "fill_on_signal",
         }
         kwargs = {k: v for k, v in kwargs.items() if k in allowed}
     return cls(**kwargs)
