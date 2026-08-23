@@ -167,6 +167,7 @@ python -m crypto_perp_bot.cli.main status --json-out
 - Maker **0.06%** (`0.0006`)
 - Taker **0.08%** (`0.0008`)
 - Fee-aware edge checks; skip if fees eat edge; 2× fee stress helper available.
+- Optional probe only (not H8b live): `python3 scripts/mexc_fee_verify.py` — see `docs/mexc-fee-verify.md`. LIVE strategy stays locked. As of the last probe, **api.mexc.com** `order/create`+`order/submit` returned **500 Internal error** (sign OK; not 602); **contract.mexc.com** POST returned **HTTP 403**.
 
 ## Risk rules (enforced in Order/Risk engine)
 

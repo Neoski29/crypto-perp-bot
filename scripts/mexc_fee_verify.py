@@ -5,7 +5,7 @@ Sign (OPEN-API): HMAC-SHA256(secret, accessKey + Request-Time + paramString) hex
 GET/DELETE: paramString = sorted key=value joined by & (drop nulls; snake_case query).
 POST: paramString = exact body bytes as UTF-8 (official: compact JSON, no key sort).
 Headers: ApiKey, Request-Time (ms string), Signature; Recv-Window optional, unsigned.
-Path params unsigned. Empty query/body => paramString "". On 602 try form-kv vs JSON.
+Path params unsigned. Empty query/body => "". 602=form-kv; 500=body workarounds (not re-sign).
 """
 
 from __future__ import annotations
@@ -33,8 +33,12 @@ SIDE_CLOSE_LONG = 4
 TYPE_LIMIT = 1
 TYPE_MARKET = 5
 RECV_WINDOW_S = 20
-HOSTS = ("https://api.mexc.com", "https://contract.mexc.com")
+HOST_API = "https://api.mexc.com"
+HOST_LEGACY = "https://contract.mexc.com"
+HOSTS = (HOST_API, HOST_LEGACY)
 CREATE_PATHS = ("/api/v1/private/order/create", "/api/v1/private/order/submit")
+POS_MODE_HEDGE = 1
+POS_MODE_ONEWAY = 2
 
 # POST sign/body variants for 602 "Confirming signature failed"
 POST_VARIANTS = ("json", "form")
@@ -95,7 +99,7 @@ def redact(text: str, *secrets: str) -> str:
     for secret in secrets:
         if secret:
             out = out.replace(secret, "<redacted>")
-    return out[:240]
+    return out[:360]
 
 
 def fmt_bps(value: float | None) -> str:
@@ -179,6 +183,8 @@ class MexcFuturesClient:
         self.time_offset_ms = 0
         self.last_post_variant = "json"
         self.last_create_path = CREATE_PATHS[0]
+        self.last_create_label = "base"
+        self.last_create_tries = 0
         self._ctx = _ssl_context()
 
     def _now_ms(self) -> str:
@@ -267,11 +273,7 @@ class MexcFuturesClient:
             headers=self._headers(ts, sig, content_type),
         )
         status, raw = self._open(req)
-        try:
-            payload = json_loads(raw)
-        except json.JSONDecodeError:
-            raise RuntimeError(f"private_post_http_{status}") from None
-        return payload
+        return _decode_http(status, raw, self.access_key, self.secret)
 
     def post_retry_602(self, path: str, body: Any) -> tuple[Any, str]:
         last: Any = None
@@ -295,12 +297,31 @@ def _ok(payload: Any) -> bool:
     return code in (0, "0") and payload.get("data") is not None
 
 
+def _code(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return "?"
+    return str(payload.get("code") if payload.get("code") not in (None, "") else "?")
+
+
 def _is_602(payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
-    code = payload.get("code")
     msg = str(payload.get("message") or payload.get("msg") or "").lower()
-    return code in (602, "602") or "signature" in msg
+    return _code(payload) == "602" or "signature" in msg
+
+
+def _is_500(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    msg = str(payload.get("message") or payload.get("msg") or "").lower()
+    return _code(payload) == "500" or "internal error" in msg
+
+
+def _is_403(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    msg = str(payload.get("message") or payload.get("msg") or "").lower()
+    return _code(payload) == "403" or "http 403" in msg or "forbidden" in msg
 
 
 def _msg(payload: Any) -> str:
@@ -313,6 +334,105 @@ def _data(payload: Any) -> Any:
     if isinstance(payload, dict):
         return payload.get("data")
     return None
+
+
+def _decode_http(status: int, raw: bytes, *secrets: str) -> Any:
+    try:
+        payload = json_loads(raw)
+    except json.JSONDecodeError:
+        snippet = redact(raw[:80].decode("utf-8", "replace"), *secrets)
+        return {"success": False, "code": status, "message": f"HTTP {status} {snippet}"}
+    if payload is None:
+        return {"success": False, "code": status, "message": f"HTTP {status} empty"}
+    if isinstance(payload, dict):
+        return payload
+    return {"success": False, "code": status, "message": "non_object", "data": payload}
+
+
+def price_str(price: float) -> str:
+    return str(json_num(price))
+
+
+def new_external_oid(seq: int) -> str:
+    return f"fv{int(time.time() * 1000) % 10**11}{seq}"
+
+
+def order_body_variants(
+    price: float,
+    vol: int,
+    side: int,
+    order_type: int,
+    *,
+    account_pos_mode: int | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Known create-body shapes for 500 Internal error (sign already OK)."""
+    px = json_num(price)
+    qty = cap_vol(vol)
+    base: dict[str, Any] = {
+        "symbol": SYMBOL,
+        "price": px,
+        "vol": qty,
+        "leverage": LEVERAGE,
+        "side": side,
+        "type": order_type,
+        "openType": OPEN_ISOLATED,
+    }
+    out: list[tuple[str, dict[str, Any]]] = [
+        ("base", dict(base)),
+        ("price_str", {**base, "price": price_str(price)}),
+        ("ext_oid", {**base, "externalOid": new_external_oid(1)}),
+        ("price_str+ext", {**base, "price": price_str(price), "externalOid": new_external_oid(2)}),
+        ("pos_hedge", {**base, "positionMode": POS_MODE_HEDGE}),
+        ("pos_oneway", {**base, "positionMode": POS_MODE_ONEWAY}),
+        (
+            "price_str+ext+pos_hedge",
+            {
+                **base,
+                "price": price_str(price),
+                "externalOid": new_external_oid(3),
+                "positionMode": POS_MODE_HEDGE,
+            },
+        ),
+        (
+            "price_str+ext+pos_oneway",
+            {
+                **base,
+                "price": price_str(price),
+                "externalOid": new_external_oid(4),
+                "positionMode": POS_MODE_ONEWAY,
+            },
+        ),
+        (
+            "all_str+ext",
+            {
+                "symbol": SYMBOL,
+                "price": price_str(price),
+                "vol": str(qty),
+                "leverage": str(LEVERAGE),
+                "side": str(side),
+                "type": str(order_type),
+                "openType": str(OPEN_ISOLATED),
+                "externalOid": new_external_oid(5),
+            },
+        ),
+        (
+            "post_only+price_str+ext",
+            {**base, "type": 2, "price": price_str(price), "externalOid": new_external_oid(6)},
+        ),
+    ]
+    if account_pos_mode in (POS_MODE_HEDGE, POS_MODE_ONEWAY):
+        out.insert(
+            1,
+            (
+                "pos_acct+ext",
+                {
+                    **base,
+                    "positionMode": account_pos_mode,
+                    "externalOid": new_external_oid(7),
+                },
+            ),
+        )
+    return out
 
 
 def sync_host(client: MexcFuturesClient) -> str:
@@ -432,26 +552,104 @@ def extract_order_id(payload: Any) -> str | None:
     return None
 
 
-def create_limit(client: MexcFuturesClient, price: float, vol: int, side: int) -> Any:
+def account_position_mode(client: MexcFuturesClient) -> int | None:
+    payload = client.private_get("/api/v1/private/position/position_mode")
+    data = _data(payload)
+    if data in (POS_MODE_HEDGE, POS_MODE_ONEWAY, "1", "2"):
+        return int(data)
+    if isinstance(data, dict) and data.get("positionMode") in (1, 2, "1", "2"):
+        return int(data["positionMode"])
+    if isinstance(data, list):
+        for row in data:
+            if isinstance(row, dict) and row.get("positionMode") in (1, 2, "1", "2"):
+                return int(row["positionMode"])
+    return None
+
+
+def maybe_change_leverage(client: MexcFuturesClient) -> str:
     body = {
         "symbol": SYMBOL,
-        "price": json_num(price),
-        "vol": cap_vol(vol),
         "leverage": LEVERAGE,
-        "side": side,
-        "type": TYPE_LIMIT,
         "openType": OPEN_ISOLATED,
+        "positionType": 1,
     }
-    last = None
+    payload, _ = client.post_retry_602("/api/v1/private/position/change_leverage", body)
+    return f"lev5={_code(payload)}"
+
+
+def get_order_external(client: MexcFuturesClient, external_oid: str) -> dict[str, Any] | None:
+    payload = client.private_get(f"/api/v1/private/order/external/{SYMBOL}/{external_oid}")
+    data = _data(payload)
+    return data if isinstance(data, dict) and data.get("orderId") not in (None, "") else None
+
+
+def place_order(
+    client: MexcFuturesClient,
+    price: float,
+    vol: int,
+    side: int,
+    order_type: int,
+    *,
+    account_pos_mode: int | None = None,
+) -> Any:
+    last: Any = None
+    tries = 0
     for path in CREATE_PATHS:
-        payload, _variant = client.post_retry_602(path, body)
-        last = payload
-        if _ok(payload):
+        for label, body in order_body_variants(
+            price, vol, side, order_type, account_pos_mode=account_pos_mode
+        ):
+            tries += 1
+            payload, _variant = client.post_retry_602(path, body)
+            last = payload
             client.last_create_path = path
-            return payload
-        if not _is_602(payload):
-            return payload
+            client.last_create_label = label
+            client.last_create_tries = tries
+            if _ok(payload):
+                return payload
+            ext = body.get("externalOid") if isinstance(body, dict) else None
+            if ext:
+                found = get_order_external(client, str(ext))
+                if found:
+                    return {"success": True, "code": 0, "data": found}
+            if _is_403(payload):
+                break
+            if not (_is_500(payload) or _is_602(payload)):
+                return payload
     return last
+
+
+def create_limit(
+    client: MexcFuturesClient,
+    price: float,
+    vol: int,
+    side: int,
+    *,
+    account_pos_mode: int | None = None,
+) -> Any:
+    return place_order(
+        client, price, vol, side, TYPE_LIMIT, account_pos_mode=account_pos_mode
+    )
+
+
+def probe_legacy_create(client: MexcFuturesClient, price: float) -> str:
+    saved = client.host
+    client.host = HOST_LEGACY
+    try:
+        body = {
+            "symbol": SYMBOL,
+            "price": json_num(price),
+            "vol": cap_vol(VOL_CAP),
+            "leverage": LEVERAGE,
+            "side": SIDE_OPEN_LONG,
+            "type": TYPE_LIMIT,
+            "openType": OPEN_ISOLATED,
+        }
+        payload = client.private_post("/api/v1/private/order/create", body, variant="json")
+        return f"legacy_post={_code(payload)}:{_msg(payload)}"
+    except Exception as exc:  # noqa: BLE001
+        return f"legacy_post=exc:{type(exc).__name__}"
+    finally:
+        client.host = saved
 
 
 def cancel_order(client: MexcFuturesClient, order_id: str) -> Any:
@@ -549,36 +747,26 @@ def bps_from_deals(
     return maker, taker
 
 
-def market_open_close(client: MexcFuturesClient, last: float, vol: int) -> tuple[Any, Any]:
-    open_body = {
-        "symbol": SYMBOL,
-        "price": json_num(last),
-        "vol": cap_vol(vol),
-        "leverage": LEVERAGE,
-        "side": SIDE_OPEN_LONG,
-        "type": TYPE_MARKET,
-        "openType": OPEN_ISOLATED,
-    }
-    opened = None
-    for path in CREATE_PATHS:
-        opened, _ = client.post_retry_602(path, open_body)
-        if _ok(opened) or not _is_602(opened):
-            break
-    close_body = {
-        "symbol": SYMBOL,
-        "price": json_num(last),
-        "vol": cap_vol(vol),
-        "leverage": LEVERAGE,
-        "side": SIDE_CLOSE_LONG,
-        "type": TYPE_MARKET,
-        "openType": OPEN_ISOLATED,
-    }
+def market_open_close(
+    client: MexcFuturesClient,
+    last: float,
+    vol: int,
+    *,
+    account_pos_mode: int | None = None,
+) -> tuple[Any, Any]:
+    opened = place_order(
+        client, last, vol, SIDE_OPEN_LONG, TYPE_MARKET, account_pos_mode=account_pos_mode
+    )
     closed = None
     if _ok(opened):
-        for path in CREATE_PATHS:
-            closed, _ = client.post_retry_602(path, close_body)
-            if _ok(closed) or not _is_602(closed):
-                break
+        closed = place_order(
+            client,
+            last,
+            vol,
+            SIDE_CLOSE_LONG,
+            TYPE_MARKET,
+            account_pos_mode=account_pos_mode,
+        )
         if not _ok(closed):
             try:
                 client.post_retry_602("/api/v1/private/position/close_all", {"symbol": SYMBOL})
@@ -623,18 +811,38 @@ def verify() -> str:
         if far_px <= 0:
             raise RuntimeError("bad_far_price")
         notes.append(f"ticker={last}")
-        created = create_limit(client, far_px, VOL_CAP, SIDE_OPEN_LONG)
+        pos_mode = account_position_mode(client)
+        if pos_mode is not None:
+            notes.append(f"posMode={pos_mode}")
+        notes.append(maybe_change_leverage(client))
+        created = create_limit(
+            client, far_px, VOL_CAP, SIDE_OPEN_LONG, account_pos_mode=pos_mode
+        )
         if not _ok(created):
+            rates = fee_rate(client)
+            r_maker, r_taker, r_src = (
+                bps_from_fee_rate(rates) if rates else (None, None, "none")
+            )
+            maker_bps, taker_bps = r_maker, r_taker
+            fail = f"create_fail:{_code(created)}:{_msg(created)}"
+            extra = [
+                fail,
+                f"last={client.last_create_label}",
+                f"tries={client.last_create_tries}",
+                f"path={client.last_create_path.split('/')[-1]}",
+                f"var={client.last_post_variant}",
+            ]
+            if _is_500(created):
+                extra.append("venue_500_not_602")
+                extra.append(probe_legacy_create(client, far_px))
+            if rates:
+                extra.append(f"fees={r_src}")
             return one_line(
                 maker_bps=maker_bps,
                 taker_bps=taker_bps,
                 method=method,
                 success=False,
-                detail=redact(
-                    ",".join(notes + [f"create_fail:{_msg(created)}", f"var={client.last_post_variant}"]),
-                    access_key,
-                    secret,
-                ),
+                detail=redact(",".join(notes + extra), access_key, secret),
             )
         order_id = extract_order_id(created)
         notes.append(f"create_ok var={client.last_post_variant}")
@@ -674,7 +882,9 @@ def verify() -> str:
         need_rt = (maker_bps is None or taker_bps is None) and allow_roundtrip() and flat
         if need_rt:
             method = "min_roundtrip"
-            opened, closed = market_open_close(client, last, VOL_CAP)
+            opened, closed = market_open_close(
+                client, last, VOL_CAP, account_pos_mode=pos_mode
+            )
             if not _ok(opened):
                 notes.append(f"mkt_open_fail:{_msg(opened)}")
             else:

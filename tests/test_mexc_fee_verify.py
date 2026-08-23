@@ -260,6 +260,122 @@ def test_mocked_far_cancel_json_sign(fv, monkeypatch, capsys):
     assert payload["price"] == 50000
 
 
+def test_decode_http_403_is_not_602(fv):
+    payload = fv._decode_http(403, b"<html>denied</html>")
+    assert fv._is_403(payload)
+    assert not fv._is_602(payload)
+    assert not fv._ok(payload)
+    assert payload["code"] == 403
+
+
+def test_is_500_internal_error(fv):
+    payload = {"success": False, "code": 500, "message": "Internal error"}
+    assert fv._is_500(payload)
+    assert not fv._is_602(payload)
+    assert fv._code(payload) == "500"
+
+
+def test_order_body_variants_include_workarounds(fv):
+    labeled = fv.order_body_variants(50000.0, 1, 1, 1, account_pos_mode=2)
+    names = [name for name, _ in labeled]
+    assert "base" in names
+    assert "price_str" in names
+    assert "ext_oid" in names
+    assert "pos_hedge" in names
+    assert "pos_oneway" in names
+    assert "pos_acct+ext" in names
+    bodies = {name: body for name, body in labeled}
+    assert isinstance(bodies["price_str"]["price"], str)
+    assert "externalOid" in bodies["ext_oid"]
+    assert bodies["pos_hedge"]["positionMode"] == 1
+    assert bodies["pos_acct+ext"]["positionMode"] == 2
+
+
+def test_place_order_walks_500_then_price_str(fv, monkeypatch):
+    def fake_post(self, path, body, *, variant="json"):
+        if isinstance(body, dict) and isinstance(body.get("price"), str):
+            return {"success": True, "code": 0, "data": {"orderId": "ok-str"}}
+        return {"success": False, "code": 500, "message": "Internal error"}
+
+    monkeypatch.setattr(fv.MexcFuturesClient, "private_post", fake_post)
+    monkeypatch.setattr(fv, "get_order_external", lambda *_a, **_k: None)
+    client = fv.MexcFuturesClient("k", "s")
+    out = fv.create_limit(client, 50000, 1, 1)
+    assert fv._ok(out)
+    assert client.last_create_label == "price_str"
+    assert extract_order_id_ok(fv, out) == "ok-str"
+
+
+def extract_order_id_ok(fv, payload):
+    return fv.extract_order_id(payload)
+
+
+def test_verify_500_reports_fee_rate_and_legacy_403(fv, monkeypatch, capsys):
+    monkeypatch.setenv("MEXC_API_KEY", "test-key-AAA")
+    monkeypatch.setenv("MEXC_API_SECRET", "test-secret-BBB")
+    monkeypatch.setenv("MEXC_FEE_VERIFY_ROUNDTRIP", "0")
+
+    def fake_open(req, context=None, timeout=15.0):
+        url = req.full_url
+        method = req.get_method()
+        if "contract.mexc.com" in url and method == "POST":
+            payload = {"success": False, "code": 403, "message": "HTTP 403"}
+        elif "/api/v1/contract/ping" in url:
+            payload = {"success": True, "code": 0, "data": int(1e13)}
+        elif "/account/asset/USDT" in url:
+            payload = {"success": True, "code": 0, "data": {"availableBalance": 20}}
+        elif "open_positions" in url:
+            payload = {"success": True, "code": 0, "data": []}
+        elif "/contract/ticker" in url:
+            payload = {"success": True, "code": 0, "data": {"lastPrice": 100000}}
+        elif "/contract/detail" in url:
+            payload = {
+                "success": True,
+                "code": 0,
+                "data": {"symbol": "BTC_USDT", "contractSize": 0.0001, "priceUnit": 0.5},
+            }
+        elif "position_mode" in url:
+            payload = {"success": True, "code": 0, "data": 1}
+        elif "change_leverage" in url:
+            payload = {"success": True, "code": 0}
+        elif "tiered_fee_rate" in url:
+            payload = {
+                "success": True,
+                "code": 0,
+                "data": {"realMakerFee": 0.0006, "realTakerFee": 0.0008},
+            }
+        elif method == "POST" and ("/order/create" in url or "/order/submit" in url):
+            payload = {"success": False, "code": 500, "message": "Internal error"}
+        else:
+            payload = {"success": False, "code": 404, "message": "no_route"}
+        raw = json.dumps(payload).encode()
+
+        class _Resp:
+            status = 200
+
+            def read(self):
+                return raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(fv.urllib.request, "urlopen", fake_open)
+    rc = fv.main()
+    out = capsys.readouterr().out.strip()
+    assert rc == 1
+    assert out.startswith("fee_verify maker_bps=6 taker_bps=8 method=far_cancel success=false")
+    assert "create_fail:500" in out
+    assert "venue_500_not_602" in out
+    assert "legacy_post=403" in out
+    assert "test-key-AAA" not in out
+    assert "test-secret-BBB" not in out
+
+
 def test_post_retries_form_after_json_602(fv, monkeypatch):
     monkeypatch.setenv("MEXC_API_KEY", "k")
     monkeypatch.setenv("MEXC_API_SECRET", "s")
