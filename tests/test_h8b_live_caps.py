@@ -2,20 +2,32 @@
 
 from crypto_perp_bot.live.caps import (
     LIVE_CAPS,
+    LIVE_GATE_REV,
+    LIVE_MAX_LEVERAGE,
     LIVE_MIN_AVAILABLE_MARGIN_TO_ENTER,
     LIVE_MIN_EQUITY_TO_ENTER,
     LIVE_MIN_STOP_PCT,
     LIVE_RISK_PCT,
+    LIVE_SIZE_MODEL,
     MIN_1_CONTRACT_NOTIONAL_USD,
     computed_book_flag,
     effective_risk_pct,
     entry_readiness,
     evaluate_live_entry,
+    gate_packet_is_current,
+    gate_probe_at_min_stop,
     max_notional_for_avail,
     min_stop_margin_no_fee,
     required_margin_for_2pct,
     required_notional_for_2pct,
 )
+
+# Toronto RUNNING snapshot ~2026-08-24 21:56 UTC that was still being skipped.
+TORONTO_EQUITY = 1076.30
+TORONTO_AVAIL = 1076.30
+TORONTO_STOP_PCT = 0.00401986773
+TORONTO_ENTRY = 100_000.0
+TORONTO_STOP = TORONTO_ENTRY * (1.0 - TORONTO_STOP_PCT)
 
 
 def test_trader_127_floor_at_76_is_historical_only():
@@ -113,6 +125,149 @@ def test_undersize_to_avail_when_2pct_margin_exceeds_available():
         gate.risk_pct_effective
         - effective_risk_pct(gate.notional_usd, eq, entry, stop)
     ) < 1e-12
+
+
+def test_toronto_1324_vs_1076_setup_approves_undersize():
+    """Exact Toronto replay: required_margin_for_2pct 1323.90 > avail 1076.30 → approve."""
+    req = required_margin_for_2pct(TORONTO_EQUITY, TORONTO_ENTRY, TORONTO_STOP)
+    full_notional = required_notional_for_2pct(
+        TORONTO_EQUITY, TORONTO_ENTRY, TORONTO_STOP
+    )
+    # The snapshot's own numbers must be the ones we replay.
+    assert abs(req - 1323.90) < 0.01
+    assert abs(full_notional - 3971.69) < 0.01
+    assert req > TORONTO_AVAIL
+
+    gate = evaluate_live_entry(
+        equity=TORONTO_EQUITY,
+        available_margin=TORONTO_AVAIL,
+        entry=TORONTO_ENTRY,
+        stop=TORONTO_STOP,
+        min_notional_usd=MIN_1_CONTRACT_NOTIONAL_USD,
+    )
+    contracts = gate.notional_usd / TORONTO_ENTRY
+    print(
+        "\nTORONTO REPLAY equity=%.2f avail=%.2f stop_pct=%.8f\n"
+        "  full 2%%: notional=$%.2f required_margin=$%.2f (> avail → old build skipped)\n"
+        "  APPROVED=%s status=%s size_model=%s\n"
+        "  sized: contracts=%.6f notional=$%.2f required_margin=$%.2f "
+        "leverage=%.1fx eff_risk_pct=%.4f%%"
+        % (
+            TORONTO_EQUITY,
+            TORONTO_AVAIL,
+            TORONTO_STOP_PCT,
+            full_notional,
+            req,
+            gate.approved,
+            gate.status,
+            gate.size_model,
+            contracts,
+            gate.notional_usd,
+            gate.required_margin,
+            gate.leverage,
+            gate.risk_pct_effective * 100.0,
+        )
+    )
+
+    assert gate.approved is True
+    assert gate.status == "sized_to_avail_margin"
+    assert gate.size_model == "sized_to_avail_margin"
+    # Sized to available margin at exactly lev 3× — never above.
+    assert abs(gate.notional_usd - 3228.90) < 0.01
+    assert abs(gate.required_margin - TORONTO_AVAIL) < 1e-9
+    assert gate.leverage == LIVE_MAX_LEVERAGE
+    assert gate.notional_usd / gate.required_margin <= LIVE_MAX_LEVERAGE + 1e-9
+    # Effective risk is under the 2% lock, and 2% itself is untouched.
+    assert abs(gate.risk_pct_effective - 0.016259603) < 1e-7
+    assert gate.risk_pct_effective < LIVE_RISK_PCT
+    assert gate.risk_pct == LIVE_RISK_PCT
+    # Above the 0.4% min stop, so min_stop is not what let this through.
+    assert gate.stop_pct > LIVE_MIN_STOP_PCT
+    assert abs(contracts - 0.032289) < 1e-6
+    assert gate.smoke_1_contract is False
+
+
+def test_toronto_setup_below_min_stop_still_skips():
+    """The undersize path must not become a way past min_stop 0.4%."""
+    tight = TORONTO_ENTRY * (1.0 - 0.0039)
+    gate = evaluate_live_entry(
+        equity=TORONTO_EQUITY,
+        available_margin=TORONTO_AVAIL,
+        entry=TORONTO_ENTRY,
+        stop=tight,
+        min_notional_usd=MIN_1_CONTRACT_NOTIONAL_USD,
+    )
+    assert gate.approved is False
+    assert gate.status == "stop_too_tight"
+    assert LIVE_MIN_STOP_PCT == 0.004
+
+
+def test_gate_packets_stamp_current_rev_and_model():
+    gate = evaluate_live_entry(
+        equity=TORONTO_EQUITY,
+        available_margin=TORONTO_AVAIL,
+        entry=TORONTO_ENTRY,
+        stop=TORONTO_STOP,
+    )
+    packet = gate.to_dict()
+    assert packet["gate_rev"] == LIVE_GATE_REV
+    assert packet["caps_size_model"] == LIVE_SIZE_MODEL
+    assert packet["margin_cap_downsize"] is True
+    assert LIVE_CAPS["gate_rev"] == LIVE_GATE_REV
+    assert gate_packet_is_current(packet) is True
+
+
+def test_pre_undersize_skip_packet_is_not_current():
+    """The literal Toronto last_gate from the older build must be rejected."""
+    stale = {
+        "approved": False,
+        "status": "skip_insufficient_margin",
+        "reason": (
+            "required_margin_for_2pct 1323.90 > available 1076.30 "
+            "— skip this signal (no margin-cap / no 1.2% undersize)"
+        ),
+        "size_model": "full_2pct",
+    }
+    assert gate_packet_is_current(stale) is False
+    assert gate_packet_is_current({**stale, "gate_rev": "undersize_to_fit_v1"}) is False
+    assert gate_packet_is_current(None) is False
+    assert gate_packet_is_current({}) is False
+
+
+def test_gate_probe_at_min_stop_shows_undersize_without_pending_setup():
+    """entry_readiness had size_model=null with no setup; the probe stays numeric."""
+    probe = gate_probe_at_min_stop(
+        equity=TORONTO_EQUITY, available_margin=TORONTO_AVAIL
+    )
+    assert probe.approved is True
+    assert probe.status == "sized_to_avail_margin"
+    assert abs(probe.notional_usd - TORONTO_AVAIL * LIVE_MAX_LEVERAGE) < 1e-9
+    assert 0.0 < probe.risk_pct_effective < LIVE_RISK_PCT
+    assert probe.details["probe"] is True
+    assert probe.details["probe_stop_pct"] == LIVE_MIN_STOP_PCT
+    assert probe.details["pending_setup"] is False
+    # Below the equity floor the probe must still defer, not undersize.
+    low = gate_probe_at_min_stop(equity=76.0, available_margin=76.0)
+    assert low.approved is False
+    assert low.status == "defer_until_topup"
+
+
+def test_entry_readiness_size_model_is_never_null():
+    no_setup = entry_readiness(equity=TORONTO_EQUITY, available_margin=TORONTO_AVAIL)
+    assert no_setup["size_model"] == LIVE_SIZE_MODEL
+    assert no_setup["setup_size_model"] is None
+    assert no_setup["margin_cap_downsize"] is True
+    assert no_setup["gate_rev"] == LIVE_GATE_REV
+    with_setup = entry_readiness(
+        equity=TORONTO_EQUITY,
+        available_margin=TORONTO_AVAIL,
+        entry=TORONTO_ENTRY,
+        stop=TORONTO_STOP,
+    )
+    assert with_setup["size_model"] == "sized_to_avail_margin"
+    assert with_setup["setup_size_model"] == "sized_to_avail_margin"
+    watch = entry_readiness(equity=None, available_margin=None)
+    assert watch["size_model"] == LIVE_SIZE_MODEL
 
 
 def test_computed_book_uses_live_equity_not_hardcoded_76():

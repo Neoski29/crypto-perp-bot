@@ -12,6 +12,9 @@ Pedro GO / Trader lock (2026-08-23, undersize-to-fit):
 - Never lev>3×. No smoke 1-contract exception unless Pedro passes the flag.
 - Do NOT use (2% / min_stop_0.4%) / 3× = 1.667× equity as a capital floor.
 - Size off live fetch_balance. computed_book uses that equity, never a hardcoded $76.
+
+Every gate packet carries LIVE_GATE_REV so a packet persisted by an older build
+cannot be replayed as if the running code had produced it.
 """
 
 from __future__ import annotations
@@ -34,6 +37,11 @@ LIVE_MARGIN_MODE = "isolated"
 LIVE_DAILY_KILL_PCT = 0.03
 LIVE_MAX_ENTRIES_PER_UTC_DAY = 1
 LIVE_MIN_STOP_PCT = 0.004  # 0.4%
+LIVE_SIZE_MODEL = "full_2pct_prefer_undersize_to_fit"
+LIVE_MARGIN_CAP_DOWNSIZE = True
+# Bump when the sizing contract changes. Packets stamped with an older rev are
+# dropped on restore instead of being shown as if this build had produced them.
+LIVE_GATE_REV = "undersize_to_fit_v2"
 LIVE_TP_R = 2.5
 LIVE_BE_R = 1.0
 LIVE_TIME_STOP_MINUTES = 90
@@ -120,8 +128,9 @@ def computed_book_flag(
         "min_1ctr_notional": MIN_1_CONTRACT_NOTIONAL_USD,
         "smoke_1_contract": False,
         "margin_cap": False,
-        "margin_cap_downsize": True,
-        "size_model": ready.get("size_model") or "full_2pct_prefer_undersize_to_fit",
+        "margin_cap_downsize": LIVE_MARGIN_CAP_DOWNSIZE,
+        "size_model": ready.get("size_model") or LIVE_SIZE_MODEL,
+        "gate_rev": LIVE_GATE_REV,
         "risk_pct_effective": ready.get("risk_pct_effective"),
         "equity_floor": LIVE_MIN_EQUITY_TO_ENTER,
         "account_unlocked": bool(ready.get("account_unlocked")),
@@ -256,9 +265,13 @@ class EntryGateDecision:
     contracts: float = 0.0
     smoke_1_contract: bool = False
     details: dict[str, Any] = field(default_factory=dict)
+    gate_rev: str = LIVE_GATE_REV
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "gate_rev": self.gate_rev,
+            "caps_size_model": LIVE_SIZE_MODEL,
+            "margin_cap_downsize": LIVE_MARGIN_CAP_DOWNSIZE,
             "approved": self.approved,
             "status": self.status,
             "reason": self.reason,
@@ -278,6 +291,18 @@ class EntryGateDecision:
             "smoke_1_contract": self.smoke_1_contract,
             "details": dict(self.details),
         }
+
+
+def gate_packet_is_current(packet: Optional[dict[str, Any]]) -> bool:
+    """True only for a packet this build's gate produced.
+
+    A packet persisted before the undersize-to-fit lock has no gate_rev (or an
+    older one), so restoring it would advertise a skip the running gate would
+    never emit.
+    """
+    if not isinstance(packet, dict) or not packet:
+        return False
+    return str(packet.get("gate_rev") or "") == LIVE_GATE_REV
 
 
 def evaluate_live_entry(
@@ -575,6 +600,42 @@ def evaluate_live_entry(
     )
 
 
+def gate_probe_at_min_stop(
+    *,
+    equity: Optional[float],
+    available_margin: Optional[float],
+    leverage: float = LIVE_MAX_LEVERAGE,
+    entries_today: int = 0,
+    halted: bool = False,
+) -> EntryGateDecision:
+    """Run the live gate on the worst allowed stop (0.4%) with no pending setup.
+
+    Sizing depends only on stop_pct, so the synthetic price cancels out. This is
+    what makes the running sizing model observable while entries_today=0 and no
+    signal has fired — the state that let a stale skip packet stand unchallenged.
+    """
+    entry = 1.0
+    stop = entry * (1.0 - LIVE_MIN_STOP_PCT)
+    decision = evaluate_live_entry(
+        equity=equity,
+        available_margin=available_margin,
+        entry=entry,
+        stop=stop,
+        leverage=leverage,
+        min_notional_usd=MIN_1_CONTRACT_NOTIONAL_USD,
+        entries_today=entries_today,
+        halted=halted,
+    )
+    decision.contracts = 0.0
+    decision.details = {
+        **decision.details,
+        "probe": True,
+        "probe_stop_pct": LIVE_MIN_STOP_PCT,
+        "pending_setup": False,
+    }
+    return decision
+
+
 def entry_readiness(
     *,
     equity: Optional[float],
@@ -633,7 +694,11 @@ def entry_readiness(
         "max_leverage": LIVE_MAX_LEVERAGE,
         "risk_pct": LIVE_RISK_PCT,
         "risk_pct_effective": setup_risk,
-        "size_model": setup_model,
+        # Never null: with no pending setup this is the account-level model.
+        "size_model": setup_model or LIVE_SIZE_MODEL,
+        "setup_size_model": setup_model,
+        "margin_cap_downsize": LIVE_MARGIN_CAP_DOWNSIZE,
+        "gate_rev": LIVE_GATE_REV,
         "smoke_1_contract": False,
         "topup_assumed": False,
         "dry_run": dry_run,
@@ -687,8 +752,9 @@ LIVE_CAPS: dict[str, Any] = {
     "taker_fee_verified": True,
     "min_equity_to_enter": LIVE_MIN_EQUITY_TO_ENTER,
     "min_available_margin_to_enter": None,  # removed: 0.4% worst-case is not a capital floor
-    "size_model": "full_2pct_prefer_undersize_to_fit",
-    "margin_cap_downsize": True,
+    "size_model": LIVE_SIZE_MODEL,
+    "margin_cap_downsize": LIVE_MARGIN_CAP_DOWNSIZE,
+    "gate_rev": LIVE_GATE_REV,
     "smoke_1_contract": False,
     "assume_topup_usdt": None,
     "computed_book": computed_book_flag(),
