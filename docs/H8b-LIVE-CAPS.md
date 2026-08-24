@@ -42,6 +42,17 @@ margin   = notional / min(leverage, 3)
 - Size off **live** `fetch_balance`. Live place / fill receipts expose **size** (contracts) + **notional** + **risk_pct_effective**.
 - 1-contract smoke only with the explicit flag, and only if that 1 contract is still ≤2% risk.
 
+## Reading `last_gate` (stale-packet trap)
+
+`last_gate` is only written when a **signal reaches the gate**. At `strategy_signals_today=0` it can be older than the running code, so an upgraded process could still serve a skip string its own gate would never emit (that is what made Toronto look like it was skipping on 2026-08-24 while `caps.size_model` already said `full_2pct_prefer_undersize_to_fit`).
+
+- Every gate packet is stamped `gate_rev` (`undersize_to_fit_v2`), `caps_size_model` and `margin_cap_downsize`.
+- On restore, a `last_gate` with a missing/older `gate_rev` is **dropped** and reported once as `dropped_stale_gate`.
+- `gate_preview` re-runs the gate on **live** equity/avail at every read and is never persisted, so it cannot go stale. With a pending setup it previews that setup; with none it probes the worst allowed stop (0.4%). A preview never places.
+- `entry_readiness.size_model` is never `null` — with no pending setup it reports the account-level model.
+
+Balance reads are `ccxt.mexc.fetch_balance({'type': 'swap'})` only. ccxt routes that to `contractPrivateGetAccountAssets` (`GET api.mexc.com/api/v1/private/account/assets`); that URL in `last_error` is ccxt's request, not a native HMAC client. A balance error that has since cleared is no longer reported as current.
+
 ## Kill switches
 
 - **Pause** — no new `create_order`; working position stays.

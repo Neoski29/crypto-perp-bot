@@ -28,11 +28,13 @@ from crypto_perp_bot.live.caps import (
     LIVE_MAX_ENTRIES_PER_UTC_DAY,
     LIVE_MAX_LEVERAGE,
     LIVE_MAX_SPREAD_BPS,
+    LIVE_GATE_REV,
     LIVE_MIN_EQUITY_TO_ENTER,
     MIN_1_CONTRACT_NOTIONAL_USD,
     LIVE_RISK_PCT,
     effective_risk_pct,
     LIVE_SIGNAL,
+    LIVE_SIZE_MODEL,
     LIVE_STRATEGY_ID,
     LIVE_SYMBOL,
     LIVE_TAKER_FEE,
@@ -42,6 +44,8 @@ from crypto_perp_bot.live.caps import (
     computed_book_flag,
     entry_readiness,
     evaluate_live_entry,
+    gate_packet_is_current,
+    gate_probe_at_min_stop,
 )
 from crypto_perp_bot.market_data.live_public import LivePublicSnapshot, fetch_live_public
 from crypto_perp_bot.models import Candle, IntentAction, OrderBookSnapshot, Side
@@ -50,6 +54,10 @@ from crypto_perp_bot.strategy_adapter.h8b_fib_15m import H8bFib15m
 
 SESSION_META_KEY = "h8b_live_session"
 POLL_SECONDS = 15.0
+# ccxt.mexc routes fetch_balance({'type':'swap'}) to contractPrivateGetAccountAssets
+# → GET api.mexc.com/api/v1/private/account/assets. That path is ccxt's, not a
+# native HMAC client of ours; these hints let a cleared failure stop being shown.
+BALANCE_ERROR_HINTS = ("account/assets", "fetch_balance", "fetchBalance")
 FetchPublic = Callable[..., LivePublicSnapshot]
 
 
@@ -118,10 +126,13 @@ class H8bLiveSession:
         self.venue = ""
         self.venue_label = "public 5m (venue pending)"
         self.last_error = ""
+        self.balance_error = ""
+        self.balance_ok_at: Optional[str] = None
         self.last_bar_ts: Optional[str] = None
         self.last_step_at: Optional[str] = None
         self.last_gate: Optional[dict[str, Any]] = None
         self.last_place_receipt: Optional[dict[str, Any]] = None
+        self.dropped_stale_gate: Optional[dict[str, Any]] = None
         self.last_action = ""
         self.loop_running = False
         self.want_running = False
@@ -156,8 +167,24 @@ class H8bLiveSession:
         self.pause_kind = str(state.get("pause_kind") or "")
         self.working_order_id = state.get("working_order_id")
         self.live_entries_today = int(state.get("live_entries_today") or 0)
+        # A gate packet written by an older build must not be replayed as this
+        # build's decision: last_gate is only rewritten when a signal fires, so
+        # a pre-undersize skip would otherwise stand for days at 0 signals.
         lg = state.get("last_gate")
-        self.last_gate = lg if isinstance(lg, dict) else None
+        if isinstance(lg, dict) and lg and not gate_packet_is_current(lg):
+            self.dropped_stale_gate = {
+                "gate_rev": lg.get("gate_rev"),
+                "expected_gate_rev": LIVE_GATE_REV,
+                "status": lg.get("status"),
+                "reason": lg.get("reason"),
+                "size_model": lg.get("size_model"),
+                "note": (
+                    "dropped on restore — written before the undersize-to-fit gate; "
+                    f"current model is {LIVE_SIZE_MODEL}"
+                ),
+            }
+            lg = None
+        self.last_gate = lg if isinstance(lg, dict) and lg else None
         lp = state.get("last_place_receipt")
         self.last_place_receipt = lp if isinstance(lp, dict) else None
         dse = state.get("day_start_equity")
@@ -302,9 +329,20 @@ class H8bLiveSession:
         self.loop_running = False
 
     def _refresh_account(self) -> None:
-        snap = self.broker.fetch_balance()
+        try:
+            snap = self.broker.fetch_balance()
+        except Exception as exc:  # noqa: BLE001
+            self.balance_error = str(exc)
+            self.last_error = str(exc)
+            raise
         self.live_equity = snap.equity
         self.available_margin = snap.available_margin
+        self.balance_error = ""
+        self.balance_ok_at = datetime.now(timezone.utc).isoformat()
+        # A balance error that has since cleared must stop being reported as
+        # current — it is the same stale-state trap as last_gate.
+        if self.last_error and any(h in self.last_error for h in BALANCE_ERROR_HINTS):
+            self.last_error = ""
         self._note_equity()
 
     def _note_equity(self) -> None:
@@ -476,6 +514,36 @@ class H8bLiveSession:
             "leverage": gate.leverage,
             "stop_pct": gate.stop_pct,
         }
+
+    def gate_preview(self) -> dict[str, Any]:
+        """Re-run the gate on the live book at every read. Never persisted.
+
+        last_gate is only written when a signal reaches _place_or_log, so it can
+        lag the running code by days. This preview cannot: it is derived, so it
+        always reflects the gate and the equity/avail of this process.
+        """
+        pending = self.strategy._pending.get(self.symbol)
+        if pending:
+            gate = self._gate_pending(pending)
+            packet = gate.to_dict()
+            limit = float(pending.get("fib618") or 0.0)
+            stop = float(pending.get("fib786") or 0.0)
+            if gate.approved and limit > 0:
+                amount = self.broker.amount_from_notional(gate.notional_usd, limit)
+                packet = {
+                    **packet,
+                    **self._size_packet(
+                        gate, amount=amount, price=limit, entry=limit, stop=stop
+                    ),
+                }
+            return {**packet, "preview": True, "pending_setup": True}
+        probe = gate_probe_at_min_stop(
+            equity=self.live_equity,
+            available_margin=self.available_margin,
+            entries_today=int(self.live_entries_today),
+            halted=self.kill.halted,
+        )
+        return {**probe.to_dict(), "preview": True, "pending_setup": False}
 
     def _place_or_log(self, pending: dict[str, Any], gate: EntryGateDecision) -> dict[str, Any]:
         packet = gate.to_dict()
@@ -677,6 +745,7 @@ class H8bLiveSession:
                 "halted": self.kill.halted,
                 "last_action": self.last_action,
                 "last_gate": self.last_gate,
+                "gate_preview": self.gate_preview(),
                 "last_place_receipt": self.last_place_receipt,
                 "create_order_enabled": self.broker.can_place_live(),
             }
@@ -749,8 +818,14 @@ class H8bLiveSession:
             "last_bar_ts": self.last_bar_ts,
             "last_step_at": self.last_step_at,
             "last_error": self.last_error,
+            "balance_error": self.balance_error,
+            "balance_ok_at": self.balance_ok_at,
+            "balance_source": self.broker.balance_source,
             "last_action": self.last_action,
             "last_gate": self.last_gate,
+            "gate_preview": self.gate_preview(),
+            "gate_rev": LIVE_GATE_REV,
+            "dropped_stale_gate": self.dropped_stale_gate,
             "last_place_receipt": self.last_place_receipt,
             "pending_limits": pending,
             "entries_today": int(self.live_entries_today),

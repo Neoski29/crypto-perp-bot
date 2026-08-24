@@ -73,6 +73,10 @@ class MexcCcxtBroker(MexcClientInterface):
     market_type = LIVE_MARKET_TYPE
     ccxt_symbol = LIVE_CCXT_SYMBOL
     venue_symbol = LIVE_SYMBOL
+    # ccxt.mexc maps this to contractPrivateGetAccountAssets, i.e.
+    # GET api.mexc.com/api/v1/private/account/assets. We never sign that
+    # request ourselves — there is no native HMAC path to re-enable.
+    balance_source = "ccxt.mexc.fetch_balance({'type': 'swap'})"
 
     def __init__(
         self,

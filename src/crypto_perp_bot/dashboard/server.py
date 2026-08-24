@@ -531,7 +531,7 @@ function renderLive(d){
   document.getElementById('gateNeed').textContent = 'margin_need ≈ '+(need==null?'n/a (no pending setup)':('$'+money(need)))+' (full 2% / actual stop / 3×; undersize if need > avail)';
   document.getElementById('gateAvail').textContent = 'avail = '+(avail==null?'n/a':('$'+money(avail)))+' · equity = '+(beq==null?'n/a':('$'+money(beq)))+' · floor = $1,000';
   const smoke=document.getElementById('gateSmoke');
-  const gate=live.last_gate||live.last_place_receipt||{};
+  const gate=live.last_gate||live.last_place_receipt||live.gate_preview||{};
   let sizeLine = '1ctr ~$'+(book.min_1ctr_notional||7.7)+' min venue · Pedro unlocked undersize-to-fit · no 1-contract smoke';
   if(gate.notional_usd!=null || gate.risk_pct_effective!=null){
     const rp = gate.risk_pct_effective==null ? 'n/a' : ((Number(gate.risk_pct_effective)*100).toFixed(3)+'%');
@@ -775,7 +775,7 @@ function sideLabel(s){
 function humanStatus(d){
   if(d.paused) return 'Paused';
   const opens=d.open_trades||[];
-  const gate=(d.live&& (d.live.last_gate||d.live.last_place_receipt))||{};
+  const gate=(d.live&& (d.live.last_gate||d.live.last_place_receipt||d.live.gate_preview))||{};
   let sizeBit='';
   if(gate.status||gate.size!=null||gate.risk_pct_effective!=null){
     const rp=gate.risk_pct_effective==null?'':(' · risk '+(Number(gate.risk_pct_effective)*100).toFixed(3)+'%');
