@@ -17,6 +17,7 @@ class FakeExchange:
         self.positions = []
         self.open_orders = []
         self.leverage_calls = []
+        self.margin_mode_calls = []
 
     def create_order(self, symbol, order_type, side, amount, price=None, params=None):
         row = {
@@ -50,11 +51,12 @@ class FakeExchange:
     def fetch_my_trades(self, symbol=None, limit=20):
         return list(getattr(self, "trades", []))[:limit]
 
-    def set_leverage(self, lev, symbol, params=None):
+    def set_leverage(self, lev, symbol=None, params=None):
         self.leverage_calls.append((lev, symbol, params))
         return {"leverage": lev}
 
-    def set_margin_mode(self, mode, symbol):
+    def set_margin_mode(self, mode, symbol=None, params=None):
+        self.margin_mode_calls.append((mode, symbol, params))
         return {"marginMode": mode}
 
     def fetch_ticker(self, symbol):
