@@ -35,6 +35,35 @@ def apply_certifi_ssl() -> str:
     return ca
 
 
+# ccxt.mexc maps BOTH setMarginMode() and setLeverage() onto the same
+# POST position/change_leverage request, so each one needs the full payload:
+# leverage, openType (1 isolated / 2 cross) and positionType (1 long / 2 short).
+_MEXC_OPEN_TYPE = {"isolated": 1, "cross": 2}
+_MEXC_SHORT_SIDES = ("sell", "short", "open_short", "openshort", "2", "3")
+
+
+def _mexc_position_type(side: Optional[str]) -> int:
+    return 2 if str(side or "").strip().lower() in _MEXC_SHORT_SIDES else 1
+
+
+def _leverage_already_set(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(hint in text for hint in ("already", "no need", "not modified", "unchanged"))
+
+
+def _ccxt_parse_bug(exc: BaseException) -> bool:
+    """ccxt.mexc.setMarginMode() parses MEXC's `{success, code}` body as a list.
+
+    The change_leverage POST has already been accepted at that point, so the
+    margin mode is set on the venue; only ccxt's response parsing blew up.
+    setLeverage() returns the raw body, so it stays the authoritative check.
+
+    Kept deliberately narrow: a missing/misnamed argument raises
+    ArgumentsRequired or TypeError and must still surface.
+    """
+    return isinstance(exc, (KeyError, IndexError))
+
+
 class LiveOrderBlocked(RuntimeError):
     """Live create_order refused (dry-run, no keys, gate, or withdraw)."""
 
@@ -220,7 +249,10 @@ class MexcCcxtBroker(MexcClientInterface):
         lev = min(float(leverage), LIVE_MAX_LEVERAGE)
         if float(leverage) > LIVE_MAX_LEVERAGE + 1e-12:
             raise LiveOrderBlocked(f"leverage {leverage} > hard cap {LIVE_MAX_LEVERAGE}×")
-        self.ensure_isolated_leverage(symbol, lev)
+        # A reduce-only close never opens margin: MEXC rejects a leverage change
+        # while the position is open, and `side` is the closing side there.
+        if not reduce_only:
+            self.ensure_isolated_leverage(symbol, lev, side=side)
         extra = dict(params or {})
         extra.setdefault("marginMode", LIVE_MARGIN_MODE)
         if reduce_only:
@@ -529,20 +561,45 @@ class MexcCcxtBroker(MexcClientInterface):
         return out[:n]
 
     def ensure_isolated_leverage(
-        self, symbol: str = LIVE_SYMBOL, leverage: float = LIVE_MAX_LEVERAGE
+        self,
+        symbol: str = LIVE_SYMBOL,
+        leverage: float = LIVE_MAX_LEVERAGE,
+        *,
+        side: Optional[str] = None,
     ) -> dict[str, Any]:
-        lev = min(float(leverage), LIVE_MAX_LEVERAGE)
+        lev = max(1, int(min(float(leverage), LIVE_MAX_LEVERAGE)))
+        position_type = _mexc_position_type(side)
+        direction = "short" if position_type == 2 else "long"
+        result = {
+            "ok": True,
+            "leverage": lev,
+            "marginMode": LIVE_MARGIN_MODE,
+            "direction": direction,
+        }
         if not self.can_place_live() and self._exchange is None:
-            return {"ok": True, "dry_run": True, "leverage": lev, "marginMode": LIVE_MARGIN_MODE}
+            return {**result, "dry_run": True}
+        sym = self._ccxt_sym(symbol)
         try:
             if hasattr(self.exchange, "set_margin_mode"):
-                self.exchange.set_margin_mode(LIVE_MARGIN_MODE, self._ccxt_sym(symbol))
+                self.exchange.set_margin_mode(
+                    LIVE_MARGIN_MODE, sym, {"leverage": lev, "direction": direction}
+                )
         except Exception as exc:  # noqa: BLE001
-            already = "already" in str(exc).lower() or "no need" in str(exc).lower()
-            if not already:
+            if not (_leverage_already_set(exc) or _ccxt_parse_bug(exc)):
                 raise
-        self.exchange.set_leverage(int(lev), self._ccxt_sym(symbol), {"marginMode": LIVE_MARGIN_MODE})
-        return {"ok": True, "leverage": lev, "marginMode": LIVE_MARGIN_MODE}
+        try:
+            self.exchange.set_leverage(
+                lev,
+                sym,
+                {
+                    "openType": _MEXC_OPEN_TYPE[LIVE_MARGIN_MODE],
+                    "positionType": position_type,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            if not _leverage_already_set(exc):
+                raise
+        return result
 
     def flatten_market(self, symbol: str = LIVE_SYMBOL) -> dict[str, Any]:
         """Cancel working orders and reduce-only market close. Never withdraws."""
