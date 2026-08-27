@@ -41,6 +41,11 @@ from crypto_perp_bot.live.caps import (
     entry_readiness,
     evaluate_live_entry,
 )
+from crypto_perp_bot.live.curve import (
+    build_live_equity_curve,
+    normalize_equity_point,
+    point_equity,
+)
 from crypto_perp_bot.market_data.live_public import LivePublicSnapshot, fetch_live_public
 from crypto_perp_bot.models import Candle, IntentAction, OrderBookSnapshot, Side
 from crypto_perp_bot.persistence.store import Store
@@ -128,7 +133,7 @@ class H8bLiveSession:
         self.working_order_id: Optional[str] = None
         self.live_equity: Optional[float] = None
         self.available_margin: Optional[float] = None
-        self.equity_curve: list[float] = []
+        self.equity_curve: list[Any] = []
         self._open_trades: list[dict[str, Any]] = []
         self._recent_fills: list[dict[str, Any]] = []
         self._dash_book_at = 0.0
@@ -156,7 +161,9 @@ class H8bLiveSession:
         dse = state.get("day_start_equity")
         self.day_start_equity = float(dse) if dse is not None else None
         curve = state.get("equity_curve") or []
-        self.equity_curve = [float(x) for x in curve if x is not None][-200:]
+        self.equity_curve = [
+            p for p in (normalize_equity_point(x) for x in curve) if p is not None
+        ][-200:]
         self.strategy.import_state(state.get("h8b"))
         if self.kill.halted and not self.pause_kind:
             reason = (self.kill.halt_reason or "").lower()
@@ -302,15 +309,20 @@ class H8bLiveSession:
         if self.live_equity is None:
             return
         eq = round(float(self.live_equity), 2)
+        now = datetime.now(timezone.utc).isoformat()
         if not self.equity_curve:
             if self.day_start_equity is not None:
                 d0 = round(float(self.day_start_equity), 2)
                 if abs(d0 - eq) >= 0.01:
-                    self.equity_curve.append(d0)
-            self.equity_curve.append(eq)
+                    midnight = datetime.now(timezone.utc).replace(
+                        hour=0, minute=0, second=0, microsecond=0
+                    ).isoformat()
+                    self.equity_curve.append({"t": midnight, "equity": d0})
+            self.equity_curve.append({"t": now, "equity": eq})
             return
-        if abs(self.equity_curve[-1] - eq) >= 0.01:
-            self.equity_curve.append(eq)
+        last = point_equity(self.equity_curve[-1])
+        if last is None or abs(last - eq) >= 0.01:
+            self.equity_curve.append({"t": now, "equity": eq})
             self.equity_curve = self.equity_curve[-200:]
 
     def _refresh_dashboard_book(self, *, force: bool = False) -> None:
@@ -332,6 +344,10 @@ class H8bLiveSession:
             self.last_error = str(exc)
             self._recent_fills = []
         self._dash_book_at = now
+        try:
+            self.persist_session()
+        except Exception:
+            pass
 
     def dashboard_snapshot(self) -> dict[str, Any]:
         """Snapshot for the phone page: refresh live book, then extras."""
@@ -674,7 +690,12 @@ class H8bLiveSession:
             "recent_fills": list(self._recent_fills),
             "fills_total": len(self._recent_fills),
             "fills_limit": 200,
-            "equity_curve": list(self.equity_curve[-200:]),
+            "equity_curve": build_live_equity_curve(
+                stored=self.equity_curve,
+                fills=self._recent_fills,
+                day_start=self.day_start_equity,
+                live_equity=self.live_equity,
+            ),
             "entry_readiness": ready,
             "computed_book": computed_book_flag(
                 equity=self.live_equity,

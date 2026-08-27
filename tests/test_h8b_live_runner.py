@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -285,7 +286,11 @@ def test_snapshot_includes_live_book_fields():
         assert "exit" in book["recent_fills"][0]
         assert "opened_at" in book["recent_fills"][0]
         assert "closed_at" in book["recent_fills"][0]
-        assert book["equity_curve"][-1] == 1076.3
+        last = book["equity_curve"][-1]
+        assert isinstance(last, dict)
+        assert last["equity"] == 1076.3
+        assert last.get("t")
+        assert book["equity_curve"][0]["equity"] == 1000.0
 
 
 def test_step_arms_without_replay():
@@ -333,3 +338,44 @@ def test_step_arms_without_replay():
         assert ex.created == []
         second = sess.step(snap)
         assert second.get("processed") == 0
+
+
+def test_note_equity_persists_timestamped_points():
+    with tempfile.TemporaryDirectory() as td:
+        ex = FakeExchange()
+        sess = _session(td, ex, live=False)
+        sess.day_start_equity = 1000.0
+        sess.live_equity = 1076.3
+        sess._note_equity()
+        assert sess.equity_curve[0]["equity"] == 1000.0
+        assert sess.equity_curve[-1]["equity"] == 1076.3
+        assert sess.equity_curve[-1]["t"]
+        sess.persist_session()
+        raw = json.loads(sess.store.get_meta("h8b_live_session"))
+        assert isinstance(raw["equity_curve"][-1], dict)
+        assert raw["equity_curve"][-1]["equity"] == 1076.3
+
+
+def test_restore_old_float_equity_curve():
+    with tempfile.TemporaryDirectory() as td:
+        ex = FakeExchange()
+        sess = _session(td, ex, live=False)
+        sess.store.set_meta(
+            "h8b_live_session",
+            json.dumps({"equity_curve": [1000.0, 1076.3], "day_start_equity": 1000.0}),
+        )
+        reset_live_session_for_tests()
+        restored = H8bLiveSession(
+            settings=_settings(td),
+            broker=_broker(ex, live=False),
+            fetch_public=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no net")),
+            dry_run=True,
+        )
+        assert [p["equity"] for p in restored.equity_curve] == [1000.0, 1076.3]
+        restored.live_equity = 1076.3
+        restored.day_start_equity = 1000.0
+        book = restored.snapshot_extra()
+        assert book["equity_curve"]
+        assert all(isinstance(p, dict) and p.get("t") for p in book["equity_curve"])
+        assert book["equity_curve"][0]["equity"] == 1000.0
+        assert book["equity_curve"][-1]["equity"] == 1076.3

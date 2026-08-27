@@ -19,6 +19,7 @@ from crypto_perp_bot.dashboard.chart import (
     build_live_chart_payload,
     parse_chart_query,
 )
+from crypto_perp_bot.live.curve import annotate_fill, build_live_equity_curve
 from crypto_perp_bot.dashboard.lan import (
     assert_dashboard_token,
     configured_token,
@@ -161,6 +162,13 @@ def _live_only_snapshot() -> dict[str, Any]:
     paused = bool(extra.get("halted") or extra.get("paused"))
     running = bool(extra.get("running") or extra.get("want_running"))
     opens = extra.get("open_trades") or []
+    fills = extra.get("recent_fills") or []
+    curve = build_live_equity_curve(
+        stored=extra.get("equity_curve") or [],
+        fills=fills,
+        day_start=day_start,
+        live_equity=equity,
+    )
     return {
         "paper": False,
         "live_only": True,
@@ -170,10 +178,10 @@ def _live_only_snapshot() -> dict[str, Any]:
         "day_start": None if day_start is None else round(float(day_start), 2),
         "profit_today": None if profit is None else round(float(profit), 2),
         "open_trades": opens,
-        "recent_fills": extra.get("recent_fills") or [],
-        "fills_total": int(extra.get("fills_total") or len(extra.get("recent_fills") or [])),
+        "recent_fills": [annotate_fill(f) for f in fills],
+        "fills_total": int(extra.get("fills_total") or len(fills)),
         "fills_limit": int(extra.get("fills_limit") or 200),
-        "equity_curve": extra.get("equity_curve") or [],
+        "equity_curve": curve,
         "halted": paused,
         "paused": paused,
         "pause_reason": extra.get("halt_reason") or extra.get("pause_reason") or "",
@@ -694,6 +702,7 @@ _LIVE_ONLY_HTML = r"""<!DOCTYPE html>
     <div class="label">Profit today</div>
     <div class="today" id="profit">—</div>
     <div class="hint" id="statusLine" style="margin-top:12px">Live · waiting for next trade</div>
+    <div class="hint" id="audioHint" style="margin-top:8px">Tap once to hear fills</div>
   </div>
 
   <div class="card controls">
@@ -772,6 +781,116 @@ function humanStatus(d){
   if(d.running||d.want_running) return 'Live · waiting for next trade';
   return 'Live · stopped';
 }
+let fillAudioCtx=null;
+let fillAudioArmed=false;
+let seenFillKeys=null;
+function classifyFillKind(f){
+  if(!f) return 'entry';
+  if(f.fill_kind==='exit'||f.kind==='exit') return 'exit';
+  if(f.fill_kind==='entry'||f.kind==='entry') return 'entry';
+  const flag=v=>{
+    if(v===true||v===1) return true;
+    const s=String(v==null?'':v).toLowerCase().trim();
+    return s==='1'||s==='true'||s==='yes'||s==='close'||s==='exit'||s==='flatten';
+  };
+  if(flag(f.reduce_only)||flag(f.is_close)) return 'exit';
+  const close=f.close;
+  if(close===true) return 'exit';
+  if(typeof close==='string' && flag(close)) return 'exit';
+  const comment=String(f.comment||f.remark||f.note||'').toLowerCase();
+  if(comment && /flatten|close|exit|reduce-only|reduce_only|reduce only/.test(comment)) return 'exit';
+  const side=String(f.raw_side!=null&&f.raw_side!==''?f.raw_side:f.side||'').toLowerCase().trim();
+  if(side==='2'||side==='4'||side==='close'||side==='close_long'||side==='closelong'||side==='close_short'||side==='closeshort'||side==='exit'||side==='flatten') return 'exit';
+  const ex=f.exit;
+  if(typeof ex==='string' && (ex.toLowerCase()==='exit'||ex.toLowerCase()==='close'||ex.toLowerCase()==='flatten')) return 'exit';
+  return 'entry';
+}
+function fillStableKey(f){
+  if(f&&f.id!=null&&String(f.id)!=='') return 'id:'+f.id;
+  return [f&&f.symbol||'', f&&f.side||'', f&&(f.closed_at||f.opened_at)||'', f&&f.entry!=null?f.entry:'', f&&f.exit!=null?f.exit:'', f&&f.pnl!=null?f.pnl:''].join('|');
+}
+function newFillsSince(fills, seen){
+  const rows=fills||[];
+  const keys=rows.map(fillStableKey);
+  if(seen==null){
+    return {fresh:[], seen:new Set(keys)};
+  }
+  const fresh=rows.filter((f,i)=>!seen.has(keys[i]));
+  const next=new Set(seen);
+  keys.forEach(k=>next.add(k));
+  if(next.size>400){
+    return {fresh, seen:new Set(Array.from(next).slice(-200))};
+  }
+  return {fresh, seen:next};
+}
+function unlockFillAudio(){
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC) return;
+  if(!fillAudioCtx) fillAudioCtx=new AC();
+  if(fillAudioCtx.state==='suspended') fillAudioCtx.resume();
+  fillAudioArmed=true;
+  const hint=document.getElementById('audioHint');
+  if(hint) hint.style.display='none';
+}
+function canPlayFillSound(){
+  if(!fillAudioArmed||!fillAudioCtx) return false;
+  if(document.hidden) return false;
+  if(fillAudioCtx.state!=='running') return false;
+  return true;
+}
+function playEntryChime(){
+  if(!canPlayFillSound()) return;
+  const ctx=fillAudioCtx;
+  const ding=(freq, start, dur, type, gain)=>{
+    const o=ctx.createOscillator();
+    const g=ctx.createGain();
+    o.type=type;
+    o.frequency.setValueAtTime(freq, ctx.currentTime+start);
+    g.gain.setValueAtTime(0.0001, ctx.currentTime+start);
+    g.gain.exponentialRampToValueAtTime(gain, ctx.currentTime+start+0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime+start+dur);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(ctx.currentTime+start);
+    o.stop(ctx.currentTime+start+dur+0.02);
+  };
+  ding(1318.5, 0, 0.09, 'triangle', 0.12);
+  ding(1760, 0.07, 0.16, 'triangle', 0.14);
+  ding(2093, 0.12, 0.10, 'square', 0.035);
+}
+function playExitSwoosh(){
+  if(!canPlayFillSound()) return;
+  const ctx=fillAudioCtx;
+  const dur=0.38;
+  const n=Math.floor(ctx.sampleRate*dur);
+  const buf=ctx.createBuffer(1, n, ctx.sampleRate);
+  const data=buf.getChannelData(0);
+  for(let i=0;i<n;i++) data[i]=(Math.random()*2-1)*(1-i/n);
+  const src=ctx.createBufferSource();
+  src.buffer=buf;
+  const filter=ctx.createBiquadFilter();
+  filter.type='bandpass';
+  filter.Q.value=0.85;
+  filter.frequency.setValueAtTime(2400, ctx.currentTime);
+  filter.frequency.exponentialRampToValueAtTime(280, ctx.currentTime+dur);
+  const g=ctx.createGain();
+  g.gain.setValueAtTime(0.0001, ctx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.16, ctx.currentTime+0.03);
+  g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime+dur);
+  src.connect(filter); filter.connect(g); g.connect(ctx.destination);
+  src.start();
+}
+function noticeFills(fills){
+  const out=newFillsSince(fills||[], seenFillKeys);
+  seenFillKeys=out.seen;
+  if(!out.fresh.length) return;
+  out.fresh.forEach((f,i)=>{
+    const kind=f.fill_kind||classifyFillKind(f);
+    setTimeout(()=>{
+      if(kind==='exit') playExitSwoosh();
+      else playEntryChime();
+    }, i*220);
+  });
+}
 function asCurvePts(raw, lastTs){
   if(!raw||!raw.length) return [];
   const end = Date.parse(lastTs||'') || Date.now();
@@ -779,9 +898,14 @@ function asCurvePts(raw, lastTs){
     if(typeof p==='number'){
       return {t: end - (raw.length-1-i)*15000, equity:Number(p)};
     }
-    const t=Date.parse(p.t||'') || (end - (raw.length-1-i)*15000);
+    let t;
+    if(typeof p.t==='number'){
+      t = p.t < 1e11 ? p.t*1000 : p.t;
+    } else {
+      t=Date.parse(p.t||'') || (end - (raw.length-1-i)*15000);
+    }
     return {t, equity:Number(p.equity)};
-  });
+  }).filter(p=>!Number.isNaN(p.equity));
 }
 function axisDate(ms, spanMs){
   const d=new Date(ms);
@@ -800,9 +924,24 @@ function drawCurve(raw, lastTs){
   const padL=58, padR=12, padT=18, padB=34;
   ctx.fillStyle='#9aa8c0'; ctx.font='12px sans-serif';
   ctx.fillText('Account value ($)', 8, 12);
-  if(pts.length<2){
+  if(!pts.length){
     ctx.font='14px sans-serif';
     ctx.fillText('Waiting for the first live numbers', padL, 48);
+    return;
+  }
+  if(pts.length===1){
+    const v=pts[0].equity;
+    const y=padT + (h-padT-padB)/2;
+    ctx.strokeStyle='#243352'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(w-padR,y); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, h-padB); ctx.lineTo(w-padR, h-padB); ctx.stroke();
+    ctx.strokeStyle='#5ec8ff'; ctx.lineWidth=2.5;
+    ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(w-padR,y); ctx.stroke();
+    ctx.fillStyle='#9aa8c0'; ctx.font='11px sans-serif';
+    ctx.fillText('$'+money(v), 4, y+4);
+    ctx.fillText(axisDate(pts[0].t, 1), padL, h-12);
+    ctx.fillStyle='#f2f6fc'; ctx.font='13px sans-serif';
+    ctx.fillText('$'+money(v)+' now', Math.max(padL+8, w-padR-110), y-8);
     return;
   }
   const ys=pts.map(p=>p.equity);
@@ -921,6 +1060,7 @@ function render(d){
     });
   }
   drawCurve(d.equity_curve||[], d.last_bar_ts||d.last_step_at);
+  noticeFills(d.recent_fills||[]);
   let msg='Updated '+new Date().toLocaleTimeString();
   if(d.last_error) msg='Could not refresh — will try again';
   document.getElementById('msg').textContent = msg;
@@ -1228,6 +1368,12 @@ async function flattenOne(sym){
   document.getElementById('msg').textContent = 'Flatten requested';
   tick();
 }
+function armFillAudioFromGesture(){
+  unlockFillAudio();
+}
+['pointerdown','touchstart','click'].forEach(ev=>{
+  document.addEventListener(ev, armFillAudioFromGesture, {passive:true});
+});
 tick(); setInterval(tick, 2000);
 setInterval(function(){ if(chartWant) refreshChart(); }, CHART_REFRESH_MS);
 </script>

@@ -94,6 +94,10 @@ def test_live_only_html_has_approved_chart_ux():
     assert "fillsWrap" in html
     assert "Account value ($)" in html
     assert "Account value ($) by day" in html
+    assert "Tap once to hear fills" in html
+    assert "playEntryChime" in html
+    assert "playExitSwoosh" in html
+    assert "if(!pts.length)" in html
     assert 'id="fillsTitle"' in html
     assert "class=\"big pause\"" in html or "big pause" in html
     assert "class=\"big panic\"" in html or "big panic" in html
@@ -468,7 +472,10 @@ def test_live_only_chart_http(monkeypatch):
         assert snap["live_only"] is True
         assert snap["recent_fills"][0]["entry"] == 99_000.0
         assert snap["recent_fills"][0]["exit"] == 99_400.0
-        assert snap["equity_curve"] == [1000.0, 1076.3]
+        assert all(isinstance(p, dict) and "t" in p and "equity" in p for p in snap["equity_curve"])
+        assert snap["equity_curve"][0]["equity"] == 1000.0
+        assert snap["equity_curve"][-1]["equity"] == 1076.3
+        assert snap["recent_fills"][0]["fill_kind"] in ("entry", "exit")
 
         q = urlencode({"kind": "open", "symbol": "BTCUSDT"})
         open_c = HTTPConnection(host, port, timeout=12)
