@@ -239,17 +239,29 @@ def build_live_equity_curve(
             start_t = str(timed_stored[0]["t"])
         else:
             start_t = day_iso
-        points.append({"t": start_t, "equity": start_eq})
-        running = start_eq
+        start_ms = parse_when_ms(start_t) or day_ms or now_ms
+        events: list[tuple[int, int, str, Optional[float]]] = []
         for when, pnl_f in closed:
-            running = round(running + pnl_f, 2)
-            points.append(
-                {"t": to_iso_utc(when) if when is not None else now_iso, "equity": running}
-            )
-
-    if timed_stored:
+            events.append((when if when is not None else now_ms, 1, "fill", pnl_f))
+        for sample in timed_stored:
+            sample_ms = parse_when_ms(sample.get("t"))
+            if sample_ms is None:
+                continue
+            events.append((sample_ms, 2, "sample", float(sample["equity"])))
+        events.sort()
+        running = start_eq
+        points.append({"t": start_t, "equity": start_eq})
+        for event_ms, _rank, kind, value in events:
+            if event_ms < start_ms:
+                continue
+            if kind == "fill":
+                running = round(running + float(value or 0), 2)
+            else:
+                running = round(float(value), 2)
+            points.append({"t": to_iso_utc(event_ms), "equity": running})
+    elif timed_stored:
         points.extend({"t": str(p["t"]), "equity": float(p["equity"])} for p in timed_stored)
-    elif not points and untimed_stored:
+    elif untimed_stored:
         points = _assign_missing_times(untimed_stored, now_ms)
 
     if live_equity is not None:

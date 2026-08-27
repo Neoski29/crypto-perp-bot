@@ -139,6 +139,28 @@ def test_paused_known_equity_is_not_empty():
     assert len(flat) >= 1
 
 
+def test_stored_samples_do_not_rewind_fill_path():
+    now = datetime(2026, 8, 27, 17, 0, tzinfo=timezone.utc)
+    curve = build_live_equity_curve(
+        stored=[
+            {"t": "2026-08-27T00:00:00+00:00", "equity": 1000.0},
+            {"t": "2026-08-27T15:00:00+00:00", "equity": 1076.3},
+        ],
+        fills=[
+            {"id": "a", "pnl": 3.5, "closed_at": "2026-08-27T09:30:00+00:00"},
+            {"id": "b", "pnl": 12.5, "closed_at": "2026-08-27T16:20:00+00:00"},
+        ],
+        day_start=1000.0,
+        live_equity=1088.8,
+        now=now,
+    )
+    equities = [p["equity"] for p in curve]
+    assert 1076.3 in equities
+    after = equities[equities.index(1076.3) :]
+    assert all(e >= 1076.29 for e in after)
+    assert curve[-1]["equity"] == 1088.8
+
+
 def test_annotate_fill_adds_kind():
     row = annotate_fill({"id": "x", "reduce_only": True, "side": "sell"})
     assert row["fill_kind"] == "exit"
