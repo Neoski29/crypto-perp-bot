@@ -391,6 +391,27 @@ class MexcCcxtBroker(MexcClientInterface):
         except (TypeError, ValueError):
             return None
 
+    def _ui_fill_flags(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Pass-through close flags already on the venue row. No new broker calls."""
+        info = row.get("info") if isinstance(row.get("info"), dict) else {}
+        reduce_only = (
+            row.get("reduceOnly")
+            or row.get("reduce_only")
+            or info.get("reduceOnly")
+            or info.get("reduce_only")
+            or False
+        )
+        comment = info.get("comment") or info.get("remark") or row.get("comment") or ""
+        is_close = info.get("is_close") or row.get("is_close")
+        close_flag = info.get("close") if info.get("close") in (True, False, "true", "close", "exit") else None
+        return {
+            "reduce_only": bool(reduce_only),
+            "raw_side": self._row_side_raw(row),
+            "comment": str(comment or ""),
+            "is_close": bool(is_close),
+            "close": close_flag,
+        }
+
     def _closed_fill_row(
         self,
         *,
@@ -409,6 +430,7 @@ class MexcCcxtBroker(MexcClientInterface):
         )
         size = exit_row.get("amount") or exit_row.get("filled") or entry_row.get("amount")
         tid = exit_row.get("id") or entry_row.get("id")
+        flags = self._ui_fill_flags(exit_row)
         return {
             "id": tid,
             "symbol": self._venue_sym(str(exit_row.get("symbol") or entry_row.get("symbol") or "")),
@@ -421,6 +443,10 @@ class MexcCcxtBroker(MexcClientInterface):
             "price": exit_px if exit_px is not None else exit_row.get("price"),
             "amount": size,
             "size": None if size in (None, "") else float(size),
+            "reduce_only": bool(flags.get("reduce_only")),
+            "is_close": True,
+            "raw_side": flags.get("raw_side"),
+            "comment": flags.get("comment") or "",
         }
 
     def _single_fill_row(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -434,6 +460,7 @@ class MexcCcxtBroker(MexcClientInterface):
         when = self._ui_when(row.get("datetime") or row.get("closed_at") or row.get("timestamp"))
         opened = self._ui_when(row.get("opened_at") or info.get("opened_at")) or when
         size = row.get("amount") or row.get("filled")
+        flags = self._ui_fill_flags(row)
         return {
             "id": row.get("id"),
             "symbol": self._venue_sym(str(row.get("symbol") or "")),
@@ -446,6 +473,7 @@ class MexcCcxtBroker(MexcClientInterface):
             "price": px if px is not None else row.get("price"),
             "amount": size,
             "size": None if size in (None, "") else float(size),
+            **{k: v for k, v in flags.items() if v is not None},
         }
 
     def open_trades_for_ui(self, symbol: Optional[str] = None) -> list[dict[str, Any]]:
